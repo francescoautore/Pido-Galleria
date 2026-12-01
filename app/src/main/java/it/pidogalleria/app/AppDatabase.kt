@@ -9,6 +9,8 @@ import androidx.room.Query
 import androidx.room.Room
 import androidx.room.RoomDatabase
 import androidx.room.Upsert
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 import kotlinx.coroutines.flow.Flow
 
 @Entity(tableName = "media")
@@ -56,9 +58,46 @@ interface MediaDao {
     suspend fun deleteUris(uris: List<String>)
 }
 
-@Database(entities = [MediaFile::class], version = 1, exportSchema = false)
+/**
+ * Qualità e volti delle foto nei gruppi "visivamente simili". Sta in una tabella separata:
+ * aggiornarla non fa rileggere né raggruppare di nuovo l'intero catalogo.
+ * sizeBytes e dateModified servono a capire se il file è cambiato dopo l'analisi.
+ */
+@Entity(tableName = "photo_stats")
+data class PhotoStats(
+    @PrimaryKey val uri: String,
+    val width: Int,
+    val height: Int,
+    val sharpness: Double,
+    val faces: Int,
+    val engagedFaces: Int,
+    val facesAnalyzed: Boolean,
+    val sizeBytes: Long,
+    val dateModified: Long
+) {
+    val pixels: Long get() = width.toLong() * height.toLong()
+    fun matches(file: MediaFile): Boolean = sizeBytes == file.sizeBytes && dateModified == file.dateAdded
+}
+
+@Dao
+interface PhotoStatsDao {
+    @Query("SELECT * FROM photo_stats")
+    fun observeAll(): Flow<List<PhotoStats>>
+
+    @Query("SELECT * FROM photo_stats")
+    suspend fun getAll(): List<PhotoStats>
+
+    @Upsert
+    suspend fun upsertAll(items: List<PhotoStats>)
+
+    @Query("DELETE FROM photo_stats WHERE uri NOT IN (SELECT uri FROM media)")
+    suspend fun deleteOrphans()
+}
+
+@Database(entities = [MediaFile::class, PhotoStats::class], version = 2, exportSchema = false)
 abstract class AppDatabase : RoomDatabase() {
     abstract fun mediaDao(): MediaDao
+    abstract fun photoStatsDao(): PhotoStatsDao
 
     companion object {
         @Volatile private var instance: AppDatabase? = null
@@ -68,7 +107,19 @@ abstract class AppDatabase : RoomDatabase() {
                 context.applicationContext,
                 AppDatabase::class.java,
                 "pido-galleria.db"
-            ).build().also { instance = it }
+            ).addMigrations(MIGRATION_1_2).build().also { instance = it }
+        }
+
+        // Aggiunge solo la nuova tabella: il catalogo esistente resta, niente nuova scansione.
+        private val MIGRATION_1_2 = object : Migration(1, 2) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `photo_stats` (`uri` TEXT NOT NULL, `width` INTEGER NOT NULL, " +
+                        "`height` INTEGER NOT NULL, `sharpness` REAL NOT NULL, `faces` INTEGER NOT NULL, " +
+                        "`engagedFaces` INTEGER NOT NULL, `facesAnalyzed` INTEGER NOT NULL, `sizeBytes` INTEGER NOT NULL, " +
+                        "`dateModified` INTEGER NOT NULL, PRIMARY KEY(`uri`))"
+                )
+            }
         }
     }
 }

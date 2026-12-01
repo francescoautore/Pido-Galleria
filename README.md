@@ -12,6 +12,9 @@ App Android che indicizza copie e somiglianze tra foto, audio, documenti e altri
 - I gruppi basati soltanto su nomi simili partono con **Mantieni** selezionato per tutti gli elementi, per evitare di preselezionare l’eliminazione di documenti diversi.
 - Scansione manuale e pianificata ogni 12 ore, quando le condizioni del sistema lo consentono; le scansioni lunghe mostrano una notifica Android.
 - La cancellazione avviene solo dopo una conferma esplicita nell’app. È possibile contrassegnare singoli elementi da mantenere.
+- I risultati sono divisi in **scaglioni da 30 gruppi**: ogni scaglione ha il proprio pulsante di eliminazione, così non serve cancellare tutto in una volta.
+- Nelle **foto visivamente simili** l’app tiene una foto per gruppo e spunta le altre per l’eliminazione, secondo il criterio scelto: **definizione migliore** (risoluzione, poi nitidezza) oppure **più persone che sorridono guardando la fotocamera** (rilevamento volti ML Kit, eseguito sul telefono; a parità vale la definizione). L’analisi riguarda solo le foto nei gruppi simili, parte dallo scaglione aperto e viene ricordata.
+- Toccando una foto o un video si apre il **visore a schermo intero**: zoom con due dita o doppio tocco, scorrimento tra gli elementi del gruppo, riproduzione dei video e scelta Mantieni/Elimina direttamente dal visore.
 
 ## Accesso ai file
 
