@@ -81,7 +81,8 @@ object MediaScanner {
         digest.digest().joinToString("") { "%02x".format(it) }
     } catch (_: Exception) { "" }
 
-    private fun perceptualHash(context: Context, uri: Uri): Long? = try {
+    private fun perceptualHash(context: Context, uri: Uri): Long? {
+        return try {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
         if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
@@ -108,7 +109,8 @@ object MediaScanner {
         var result = 0L
         for (index in 1 until 64) if (low[index] > median) result = result or (1L shl (index - 1))
         result
-    } catch (_: Exception) { null }
+        } catch (_: Exception) { null }
+    }
 
     fun normalize(value: String): String {
         val lower = value.lowercase(Locale.ROOT)

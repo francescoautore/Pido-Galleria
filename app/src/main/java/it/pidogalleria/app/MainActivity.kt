@@ -420,20 +420,21 @@ private class PerceptualHashTree {
             clusters += created.files
             return
         }
+        var current: Node = node
         while (true) {
-            val distance = java.lang.Long.bitCount(hash xor node.hash)
+            val distance = java.lang.Long.bitCount(hash xor current.hash)
             if (distance <= 9) {
-                node.files += item
+                current.files += item
                 return
             }
-            val child = node.children[distance]
+            val child = current.children[distance]
             if (child == null) {
                 val created = Node(hash, mutableListOf(item))
-                node.children[distance] = created
+                current.children[distance] = created
                 clusters += created.files
                 return
             }
-            node = child
+            current = child
         }
     }
 
@@ -457,4 +458,3 @@ private fun formatDuration(ms: Long): String {
     val totalSeconds = ms / 1000
     return "%d:%02d".format(totalSeconds / 60, totalSeconds % 60)
 }
-            val hasMediaAccess = hasMediaPermissions()
