@@ -68,6 +68,12 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import androidx.compose.runtime.produceState
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.OutlinedButton
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
 import java.util.Locale
 import java.io.File
 
@@ -85,7 +91,20 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         db = AppDatabase.get(this)
         setContent {
-            val allMedia by db.mediaDao().observeAll().collectAsState(initial = emptyList())
+            // I flow vanno creati una sola volta: ricrearli a ogni ricomposizione riavvia la query
+            // su tutto il catalogo. I flag "Mantieni" sono osservati a parte, così una spunta non
+            // costringe a ricalcolare tutti i gruppi.
+            val mediaFlow = remember {
+                db.mediaDao().observeAll()
+                    .map { list -> list.map { if (it.keepForNow == null) it else it.copy(keepForNow = null) } }
+                    .distinctUntilChanged()
+                    .flowOn(Dispatchers.Default)
+            }
+            val keepFlagsFlow = remember {
+                db.mediaDao().observeKeepFlags().map { flags -> flags.associate { it.uri to it.keepForNow } }
+            }
+            val allMedia by mediaFlow.collectAsState(initial = null)
+            val keepFlags by keepFlagsFlow.collectAsState(initial = emptyMap())
             var scanning by remember { mutableStateOf(false) }
             var lastScanText by remember { mutableStateOf("Nessuna scansione ancora") }
             var progressFraction by remember { mutableStateOf(0f) }
@@ -157,6 +176,7 @@ class MainActivity : ComponentActivity() {
             MaterialTheme(colorScheme = MaterialTheme.colorScheme.copy(primary = Sage, background = Paper, surface = Color.White, onBackground = Ink, onSurface = Ink)) {
                 PidoScreen(
                     media = allMedia,
+                    keepFlags = keepFlags,
                     scanning = scanning,
                     lastScanText = lastScanText,
                     backgroundEnabled = backgroundEnabled,
@@ -231,17 +251,23 @@ class MainActivity : ComponentActivity() {
             Toast.makeText(this, "L’accesso ai file non è più attivo. Riabilitalo nelle Impostazioni.", Toast.LENGTH_LONG).show()
             return
         }
-        val deleted = mutableListOf<String>()
-        var failed = 0
-        files.forEach { item ->
-            val uri = Uri.parse(item.uri)
-            val path = uri.path
-            val file = if (uri.scheme == "file" && path != null) File(path) else null
-            if (file != null && file.isFile && file.delete()) deleted += item.uri else failed++
+        Toast.makeText(this, "Eliminazione di ${files.size} file in corso…", Toast.LENGTH_SHORT).show()
+        lifecycleScope.launch {
+            val (deleted, failed) = withContext(Dispatchers.IO) {
+                val deleted = mutableListOf<String>()
+                var failed = 0
+                files.forEach { item ->
+                    val uri = Uri.parse(item.uri)
+                    val path = uri.path
+                    val file = if (uri.scheme == "file" && path != null) File(path) else null
+                    if (file != null && file.isFile && file.delete()) deleted += item.uri else failed++
+                }
+                deleted.chunked(500).forEach { db.mediaDao().deleteUris(it) }
+                deleted to failed
+            }
+            val message = if (failed == 0) "Eliminati ${deleted.size} file" else "Eliminati ${deleted.size}; ${failed} non eliminati"
+            Toast.makeText(this@MainActivity, message, Toast.LENGTH_LONG).show()
         }
-        lifecycleScope.launch { if (deleted.isNotEmpty()) db.mediaDao().deleteUris(deleted) }
-        val message = if (failed == 0) "Eliminati ${deleted.size} file" else "Eliminati ${deleted.size}; ${failed} non eliminati"
-        Toast.makeText(this, message, Toast.LENGTH_LONG).show()
     }
 
     override fun onDestroy() {
@@ -258,35 +284,47 @@ private data class MediaGroup(
     val label: String,
     val files: List<MediaFile>,
     val keepAllByDefault: Boolean = false
-)
+) {
+    val suggestedUri: String? = files.maxByOrNull { it.sizeBytes }?.uri
+    val totalBytes: Long = files.sumOf { it.sizeBytes }
+
+    fun isKept(file: MediaFile, keepFlags: Map<String, Boolean>): Boolean =
+        keepFlags[file.uri] ?: (keepAllByDefault || file.uri == suggestedUri)
+}
 private enum class MediaFilter { ALL, PHOTOS, AUDIO, DOCUMENTS, OTHER }
+
+private const val INITIAL_FILES_PER_GROUP = 20
+private const val MORE_FILES_STEP = 100
 
 @Composable
 private fun PidoScreen(
-    media: List<MediaFile>, scanning: Boolean, lastScanText: String, backgroundEnabled: Boolean,
+    media: List<MediaFile>?, keepFlags: Map<String, Boolean>, scanning: Boolean, lastScanText: String, backgroundEnabled: Boolean,
     progressFraction: Float, progressCurrent: Int, progressTotal: Int, progressStage: String,
     hasAccess: Boolean, onScan: () -> Unit, onRequestAccess: () -> Unit,
     onBackgroundChange: (Boolean) -> Unit, onKeepChange: (MediaFile, Boolean) -> Unit,
     onPlay: (MediaFile) -> Unit, onDeleteClick: (List<MediaFile>) -> Unit
 ) {
     var filter by rememberSaveable { mutableStateOf(MediaFilter.ALL) }
-    val groups by produceState(initialValue = emptyList<MediaGroup>(), media, filter) {
-        value = withContext(Dispatchers.Default) {
-            buildGroups(media).filter { group ->
-                when (filter) {
-                    MediaFilter.ALL -> true
-                    MediaFilter.PHOTOS -> group.kind == "image"
-                    MediaFilter.AUDIO -> group.kind == "audio"
-                    MediaFilter.DOCUMENTS -> group.kind == "document"
-                    MediaFilter.OTHER -> group.kind == "file"
-                }
+    // null = gruppi ancora in elaborazione. Il calcolo dipende solo dal contenuto del catalogo,
+    // non dal filtro né dalle spunte "Mantieni".
+    val allGroups by produceState<List<MediaGroup>?>(initialValue = null, media) {
+        if (media != null) value = withContext(Dispatchers.Default) { buildGroups(media) }
+    }
+    val groups = remember(allGroups, filter) {
+        allGroups?.filter { group ->
+            when (filter) {
+                MediaFilter.ALL -> true
+                MediaFilter.PHOTOS -> group.kind == "image"
+                MediaFilter.AUDIO -> group.kind == "audio"
+                MediaFilter.DOCUMENTS -> group.kind == "document"
+                MediaFilter.OTHER -> group.kind == "file"
             }
         }
     }
-    val deleteCandidates = groups.flatMap { group ->
-        val suggested = group.files.maxByOrNull { it.sizeBytes }?.uri
-        group.files.filter { file -> !(file.keepForNow ?: (group.keepAllByDefault || file.uri == suggested)) }
+    val deleteCandidates = remember(groups, keepFlags) {
+        groups.orEmpty().flatMap { group -> group.files.filterNot { group.isKept(it, keepFlags) } }
     }
+    var visibleCounts by remember { mutableStateOf(emptyMap<String, Int>()) }
     Scaffold(containerColor = Paper, bottomBar = {
         Surface(color = Color.White, shadowElevation = 12.dp) {
             Button(
@@ -301,11 +339,10 @@ private fun PidoScreen(
         }
     }) { padding ->
         LazyColumn(
-            modifier = Modifier.fillMaxSize().padding(padding).padding(horizontal = 18.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+            modifier = Modifier.fillMaxSize().padding(padding).padding(horizontal = 18.dp)
         ) {
-            item {
-                Column(Modifier.padding(top = 24.dp)) {
+            item(key = "header") {
+                Column(Modifier.padding(top = 24.dp, bottom = 12.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Surface(color = Sage, shape = RoundedCornerShape(14.dp), modifier = Modifier.size(42.dp)) {
                             Icon(Icons.Default.Image, contentDescription = null, tint = Color.White, modifier = Modifier.padding(9.dp))
@@ -359,81 +396,143 @@ private fun PidoScreen(
                         FilterChip(selected = filter == MediaFilter.DOCUMENTS, onClick = { filter = MediaFilter.DOCUMENTS }, label = { Text("Documenti") })
                         FilterChip(selected = filter == MediaFilter.OTHER, onClick = { filter = MediaFilter.OTHER }, label = { Text("Altri file") })
                     }
-                    Text("${groups.size} gruppi simili · ${deleteCandidates.size} candidati", color = Muted, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 7.dp))
+                    val summary = when {
+                        media == null -> "Caricamento del catalogo…"
+                        groups == null -> "Ricerca dei duplicati tra ${media.size} file…"
+                        else -> "${groups.size} gruppi simili · ${deleteCandidates.size} candidati"
+                    }
+                    Text(summary, color = Muted, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 7.dp))
                 }
             }
-            if (groups.isEmpty()) {
-                item {
+            when {
+                media == null || groups == null -> item(key = "loading") {
+                    Card(colors = CardDefaults.cardColors(containerColor = Color.White), shape = RoundedCornerShape(18.dp)) {
+                        Row(Modifier.fillMaxWidth().padding(20.dp), verticalAlignment = Alignment.CenterVertically) {
+                            CircularProgressIndicator(modifier = Modifier.size(24.dp), strokeWidth = 3.dp, color = Sage)
+                            Text(
+                                if (media == null) "Caricamento dei risultati della scansione…" else "Confronto di ${media.size} file in corso. Può richiedere qualche secondo.",
+                                color = Muted,
+                                modifier = Modifier.padding(start = 14.dp)
+                            )
+                        }
+                    }
+                }
+                groups.isEmpty() -> item(key = "empty") {
                     Card(colors = CardDefaults.cardColors(containerColor = Color.White), shape = RoundedCornerShape(18.dp)) {
                         Text(if (media.isEmpty()) "Nessun file indicizzato. Concedi l’accesso e avvia una scansione." else "Non ci sono gruppi di duplicati in questa categoria.", modifier = Modifier.padding(20.dp), color = Muted)
                     }
                 }
+                else -> groups.forEach { group ->
+                    // Ogni file è un elemento separato della LazyColumn: anche un gruppo con migliaia
+                    // di file viene disegnato solo per la parte visibile sullo schermo.
+                    val shown = minOf(group.files.size, visibleCounts[group.id] ?: INITIAL_FILES_PER_GROUP)
+                    item(key = "g-${group.id}", contentType = "group-header") {
+                        GroupHeader(group)
+                    }
+                    items(
+                        group.files.subList(0, shown),
+                        key = { file -> "f-${group.id}-${file.uri}" },
+                        contentType = { "file-row" }
+                    ) { file ->
+                        FileRow(
+                            group = group,
+                            file = file,
+                            keep = group.isKept(file, keepFlags),
+                            onKeepChange = onKeepChange,
+                            onPlay = onPlay
+                        )
+                    }
+                    item(key = "e-${group.id}", contentType = "group-footer") {
+                        GroupFooter(
+                            hidden = group.files.size - shown,
+                            onShowMore = { visibleCounts = visibleCounts + (group.id to shown + MORE_FILES_STEP) }
+                        )
+                    }
+                }
             }
-            items(groups, key = { it.id }) { group ->
-                GroupCard(group = group, onKeepChange = onKeepChange, onPlay = onPlay)
-            }
-            item { Spacer(Modifier.height(10.dp)) }
+            item(key = "bottom-space") { Spacer(Modifier.height(10.dp)) }
         }
     }
 }
 
 @Composable
-private fun GroupCard(group: MediaGroup, onKeepChange: (MediaFile, Boolean) -> Unit, onPlay: (MediaFile) -> Unit) {
-    val suggested = group.files.maxByOrNull { it.sizeBytes }?.uri
-    Card(colors = CardDefaults.cardColors(containerColor = Color.White), shape = RoundedCornerShape(20.dp)) {
-        Column(Modifier.fillMaxWidth().padding(14.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Surface(color = Color(0xFFE8EEE8), shape = CircleShape, modifier = Modifier.size(34.dp)) {
-                    Icon(
-                        when (group.kind) {
-                            "image" -> Icons.Default.Image
-                            "audio" -> Icons.Default.MusicNote
-                            else -> Icons.Default.InsertDriveFile
-                        },
-                        contentDescription = null,
-                        tint = Sage,
-                        modifier = Modifier.padding(8.dp)
-                    )
-                }
-                Column(Modifier.weight(1f).padding(start = 10.dp)) {
-                    Text(group.label, fontWeight = FontWeight.Bold)
-                    Text("${group.files.size} elementi · ${formatSize(group.files.sumOf { it.sizeBytes })}", color = Muted, style = MaterialTheme.typography.bodySmall)
-                }
+private fun GroupHeader(group: MediaGroup) {
+    Surface(color = Color.White, shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp), modifier = Modifier.fillMaxWidth()) {
+        Row(Modifier.padding(start = 14.dp, end = 14.dp, top = 14.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+            Surface(color = Color(0xFFE8EEE8), shape = CircleShape, modifier = Modifier.size(34.dp)) {
+                Icon(
+                    when (group.kind) {
+                        "image" -> Icons.Default.Image
+                        "audio" -> Icons.Default.MusicNote
+                        else -> Icons.Default.InsertDriveFile
+                    },
+                    contentDescription = null,
+                    tint = Sage,
+                    modifier = Modifier.padding(8.dp)
+                )
             }
-            group.files.forEachIndexed { index, file ->
-                if (index > 0) HorizontalDivider(color = Color(0xFFEDEDE8), modifier = Modifier.padding(vertical = 8.dp))
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    if (group.kind == "image") {
-                        AsyncImage(model = Uri.parse(file.uri), contentDescription = file.displayName, modifier = Modifier.size(62.dp).background(Color(0xFFE9E7E0), RoundedCornerShape(10.dp)))
-                    } else {
-                        Surface(color = Color(0xFFF1F0EA), shape = RoundedCornerShape(10.dp), modifier = Modifier.size(62.dp)) {
-                            Icon(if (group.kind == "audio") Icons.Default.MusicNote else Icons.Default.InsertDriveFile, contentDescription = null, tint = Sage, modifier = Modifier.padding(15.dp))
-                        }
+            Column(Modifier.weight(1f).padding(start = 10.dp)) {
+                Text(group.label, fontWeight = FontWeight.Bold)
+                Text("${group.files.size} elementi · ${formatSize(group.totalBytes)}", color = Muted, style = MaterialTheme.typography.bodySmall)
+            }
+        }
+    }
+}
+
+@Composable
+private fun FileRow(group: MediaGroup, file: MediaFile, keep: Boolean, onKeepChange: (MediaFile, Boolean) -> Unit, onPlay: (MediaFile) -> Unit) {
+    Surface(color = Color.White, modifier = Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(horizontal = 14.dp)) {
+            HorizontalDivider(color = Color(0xFFEDEDE8))
+            Row(Modifier.padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                if (group.kind == "image") {
+                    AsyncImage(model = Uri.parse(file.uri), contentDescription = file.displayName, modifier = Modifier.size(62.dp).background(Color(0xFFE9E7E0), RoundedCornerShape(10.dp)))
+                } else {
+                    Surface(color = Color(0xFFF1F0EA), shape = RoundedCornerShape(10.dp), modifier = Modifier.size(62.dp)) {
+                        Icon(if (group.kind == "audio") Icons.Default.MusicNote else Icons.Default.InsertDriveFile, contentDescription = null, tint = Sage, modifier = Modifier.padding(15.dp))
                     }
-                    Column(Modifier.weight(1f).padding(horizontal = 10.dp)) {
-                        Text(file.displayName, maxLines = 2, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.Medium)
-                        Text("${formatSize(file.sizeBytes)}${if (file.durationMs > 0) " · ${formatDuration(file.durationMs)}" else ""}", color = Muted, style = MaterialTheme.typography.bodySmall)
-                        if (group.kind == "document" || group.kind == "file") {
-                            val folder = Uri.parse(file.uri).path?.substringBeforeLast('/')?.substringAfterLast('/') ?: ""
-                            Text(folder, maxLines = 1, overflow = TextOverflow.Ellipsis, color = Muted, style = MaterialTheme.typography.labelSmall)
-                        }
-                        if (group.kind == "audio") TextButton(onClick = { onPlay(file) }, contentPadding = androidx.compose.foundation.layout.PaddingValues(0.dp)) { Text("Ascolta") }
+                }
+                Column(Modifier.weight(1f).padding(horizontal = 10.dp)) {
+                    Text(file.displayName, maxLines = 2, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.Medium)
+                    Text("${formatSize(file.sizeBytes)}${if (file.durationMs > 0) " · ${formatDuration(file.durationMs)}" else ""}", color = Muted, style = MaterialTheme.typography.bodySmall)
+                    if (group.kind == "document" || group.kind == "file") {
+                        val folder = Uri.parse(file.uri).path?.substringBeforeLast('/')?.substringAfterLast('/') ?: ""
+                        Text(folder, maxLines = 1, overflow = TextOverflow.Ellipsis, color = Muted, style = MaterialTheme.typography.labelSmall)
                     }
-                    val keep = file.keepForNow ?: (group.keepAllByDefault || file.uri == suggested)
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Checkbox(checked = keep, onCheckedChange = { onKeepChange(file, it) })
-                        Text("Mantieni", style = MaterialTheme.typography.labelSmall, color = Muted)
-                    }
+                    if (group.kind == "audio") TextButton(onClick = { onPlay(file) }, contentPadding = PaddingValues(0.dp)) { Text("Ascolta") }
+                }
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Checkbox(checked = keep, onCheckedChange = { onKeepChange(file, it) })
+                    Text("Mantieni", style = MaterialTheme.typography.labelSmall, color = Muted)
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun GroupFooter(hidden: Int, onShowMore: () -> Unit) {
+    Column {
+        Surface(color = Color.White, shape = RoundedCornerShape(bottomStart = 20.dp, bottomEnd = 20.dp), modifier = Modifier.fillMaxWidth()) {
+            if (hidden > 0) {
+                Column(Modifier.padding(horizontal = 14.dp)) {
+                    HorizontalDivider(color = Color(0xFFEDEDE8))
+                    OutlinedButton(onClick = onShowMore, modifier = Modifier.fillMaxWidth().padding(vertical = 10.dp)) {
+                        Text("Mostra altri ${minOf(hidden, MORE_FILES_STEP)} (ne restano $hidden)")
+                    }
+                }
+            } else {
+                Spacer(Modifier.height(8.dp))
+            }
+        }
+        Spacer(Modifier.height(12.dp))
     }
 }
 
 private fun buildGroups(media: List<MediaFile>): List<MediaGroup> {
     val result = mutableListOf<MediaGroup>()
     val used = mutableSetOf<String>()
-    media.filter { it.sha256.isNotBlank() }.groupBy { it.sha256 }.values.filter { it.size > 1 }.forEach { matches ->
+    media.filter { it.sha256.isNotBlank() && it.sizeBytes > 0 }.groupBy { it.sha256 }.values.filter { it.size > 1 }.forEach { matches ->
         val kind = matches.map { it.kind }.distinct().singleOrNull() ?: "file"
         result += MediaGroup("exact-${matches.first().sha256}", kind, "Copie identiche", matches)
         used += matches.map { it.uri }
@@ -465,7 +564,10 @@ private fun buildGroups(media: List<MediaFile>): List<MediaGroup> {
     }
 
     result += similarNameGroups(media.filter { it.uri !in used })
-    return result.sortedWith(
+    // Le chiavi della LazyColumn devono essere uniche, altrimenti l'app si chiude.
+    val seenIds = HashSet<String>()
+    val unique = result.mapIndexed { index, group -> if (seenIds.add(group.id)) group else group.copy(id = "${group.id}-$index") }
+    return unique.sortedWith(
         compareBy<MediaGroup> {
             when (it.kind) {
                 "image" -> 0
@@ -486,8 +588,12 @@ private fun similarNameGroups(items: List<MediaFile>): List<MediaGroup> {
         val entries = byKey.entries.toList()
         val parents = IntArray(entries.size) { it }
         fun root(index: Int): Int {
-            if (parents[index] != index) parents[index] = root(parents[index])
-            return parents[index]
+            var current = index
+            while (parents[current] != current) {
+                parents[current] = parents[parents[current]]
+                current = parents[current]
+            }
+            return current
         }
         fun join(a: Int, b: Int) {
             val ra = root(a)

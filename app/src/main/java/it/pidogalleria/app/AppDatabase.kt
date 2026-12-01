@@ -27,10 +27,15 @@ data class MediaFile(
     val scanToken: Long = 0
 )
 
+data class KeepFlag(val uri: String, val keepForNow: Boolean)
+
 @Dao
 interface MediaDao {
     @Query("SELECT * FROM media ORDER BY kind, displayName COLLATE NOCASE")
     fun observeAll(): Flow<List<MediaFile>>
+
+    @Query("SELECT uri, keepForNow FROM media WHERE keepForNow IS NOT NULL")
+    fun observeKeepFlags(): Flow<List<KeepFlag>>
 
     @Query("SELECT * FROM media")
     suspend fun getAll(): List<MediaFile>
