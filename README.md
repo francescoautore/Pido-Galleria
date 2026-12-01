@@ -13,7 +13,11 @@ App Android che indicizza copie e somiglianze tra foto, audio, documenti e altri
 - Scansione manuale e pianificata ogni 12 ore, quando le condizioni del sistema lo consentono; le scansioni lunghe mostrano una notifica Android.
 - La cancellazione avviene solo dopo una conferma esplicita nell’app. È possibile contrassegnare singoli elementi da mantenere.
 - I risultati sono divisi in **scaglioni da 30 gruppi**: ogni scaglione ha il proprio pulsante di eliminazione, così non serve cancellare tutto in una volta.
-- Nelle **foto visivamente simili** l’app tiene una foto per gruppo e spunta le altre per l’eliminazione, secondo il criterio scelto: **definizione migliore** (risoluzione, poi nitidezza) oppure **più persone che sorridono guardando la fotocamera** (rilevamento volti ML Kit, eseguito sul telefono; a parità vale la definizione). L’analisi riguarda solo le foto nei gruppi simili, parte dallo scaglione aperto e viene ricordata.
+- Nelle **foto visivamente simili** resta senza spunta solo la foto migliore; tutte le altre sono spuntate per l’eliminazione. Criteri in ordine: **più persone che guardano la fotocamera** (occhi aperti, viso rivolto all’obiettivo), poi più sorrisi, poi definizione (risoluzione e nitidezza). Il rilevamento volti usa ML Kit ed è eseguito sul telefono; l’analisi riguarda solo le foto nei gruppi simili, parte dallo scaglione aperto e viene ricordata.
+- **Video simili**: durata quasi uguale e fotogrammi al 25%, 50% e 75% visivamente uguali; si tiene quello a risoluzione più alta.
+- **Video scaricati dai social** (TikTok, Instagram, Facebook, Snapchat, X, app di download da YouTube) sono riconosciuti da cartella e nome del file e risultano **spuntati per l’eliminazione** per impostazione predefinita. WhatsApp e Telegram sono esclusi perché contengono soprattutto video personali.
+- **Foto e video non visibili in galleria** (cartelle nascoste o con `.nomedia`, escluse miniature, cache, cestino e immagini sotto 30 KB) si possono rivedere e spostare nell’album **“Foto e video salvati”** (cartella Immagini).
+- Il confronto per nomi simili vale solo per documenti, audio e altri file: per foto e video conta il contenuto visivo.
 - Toccando una foto o un video si apre il **visore a schermo intero**: zoom con due dita o doppio tocco, scorrimento tra gli elementi del gruppo, riproduzione dei video e scelta Mantieni/Elimina direttamente dal visore.
 
 ## Accesso ai file

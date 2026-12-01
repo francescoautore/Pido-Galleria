@@ -54,7 +54,7 @@ import androidx.compose.ui.window.DialogProperties
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 
-internal fun MediaFile.isVideo(): Boolean = mimeType.startsWith("video/")
+internal fun MediaFile.isVideo(): Boolean = kind == "video" || mimeType.startsWith("video/")
 internal fun MediaFile.isPreviewable(): Boolean = kind == "image" || isVideo()
 
 /**
@@ -69,7 +69,8 @@ internal fun MediaViewer(
     isSuggested: (MediaFile) -> Boolean,
     details: (MediaFile) -> String,
     onKeepChange: (MediaFile, Boolean) -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    showKeep: Boolean = true
 ) {
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         val pagerState = rememberPagerState(initialPage = startIndex.coerceIn(0, (files.size - 1).coerceAtLeast(0))) { files.size }
@@ -110,7 +111,7 @@ internal fun MediaViewer(
                     if (isSuggested(current)) {
                         Text("Consigliata da tenere", color = Color(0xFF9CD3B5), style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 2.dp))
                     }
-                    Row(
+                    if (showKeep) Row(
                         Modifier.fillMaxWidth().padding(top = 4.dp).clickable { onKeepChange(current, !keep) },
                         verticalAlignment = Alignment.CenterVertically
                     ) {

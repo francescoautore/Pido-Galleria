@@ -76,6 +76,14 @@ object MediaScanner {
                 if (unchanged && old != null) old.durationMs to old.audioTitleKey
                 else audioInfo(file)
             } else 0L to ""
+            // Video: durata, risoluzione e impronte di tre fotogrammi per trovare i video simili.
+            val video = if (kind == "video") {
+                if (unchanged && old != null && old.videoHashes != null) {
+                    VideoInfo(old.durationMs, old.videoWidth ?: 0, old.videoHeight ?: 0, old.videoHashes)
+                } else {
+                    videoInfo(file)
+                }
+            } else null
 
             output += MediaFile(
                 uri = uriString,
@@ -84,11 +92,14 @@ object MediaScanner {
                 mimeType = mime,
                 sizeBytes = bytes,
                 dateAdded = modifiedAtMillis,
-                durationMs = duration,
+                durationMs = video?.durationMs ?: duration,
                 sha256 = sha,
                 perceptualHash = perceptual,
                 audioTitleKey = audioTitle,
                 keepForNow = old?.keepForNow,
+                videoHashes = video?.hashes,
+                videoWidth = video?.width,
+                videoHeight = video?.height,
                 scanToken = token
             )
             report((index + 1f) / total, index + 1, "Analizzati ${index + 1} di $total file", force = index == total - 1)
@@ -157,6 +168,7 @@ object MediaScanner {
     private fun kindFor(mime: String, extension: String): String = when {
         mime.startsWith("image/") -> "image"
         mime.startsWith("audio/") -> "audio"
+        mime.startsWith("video/") -> "video"
         extension in DOCUMENT_EXTENSIONS -> "document"
         else -> "file"
     }
@@ -206,15 +218,24 @@ object MediaScanner {
             inPreferredConfig = Bitmap.Config.RGB_565
         }
         val source = context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, options) } ?: return null
+        val result = hashBitmap(source)
+        source.recycle()
+        result
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    /** Hash percettivo DCT a 64 bit di un'immagine (usato per foto e fotogrammi video). */
+    fun hashBitmap(source: Bitmap): Long {
         val bitmap = Bitmap.createScaledBitmap(source, 32, 32, true)
-        if (bitmap !== source) source.recycle()
         val values = DoubleArray(1024)
         for (y in 0 until 32) for (x in 0 until 32) {
             val pixel = bitmap.getPixel(x, y)
             values[y * 32 + x] = 0.299 * ((pixel shr 16) and 255) +
                 0.587 * ((pixel shr 8) and 255) + 0.114 * (pixel and 255)
         }
-        bitmap.recycle()
+        if (bitmap !== source) bitmap.recycle()
         val cosine = Array(8) { u -> DoubleArray(32) { x -> cos((2 * x + 1) * u * Math.PI / 64.0) } }
         val low = DoubleArray(64)
         for (u in 0 until 8) for (v in 0 until 8) {
@@ -225,9 +246,31 @@ object MediaScanner {
         val median = low.drop(1).sorted()[31]
         var result = 0L
         for (index in 1 until 64) if (low[index] > median) result = result or (1L shl (index - 1))
-        result
+        return result
+    }
+
+    private data class VideoInfo(val durationMs: Long, val width: Int, val height: Int, val hashes: String)
+
+    private fun videoInfo(file: File): VideoInfo {
+        val retriever = MediaMetadataRetriever()
+        return try {
+            retriever.setDataSource(file.absolutePath)
+            val duration = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+            val width = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 0
+            val height = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 0
+            val hashes = if (duration > 0) {
+                listOf(0.25, 0.5, 0.75).mapNotNull { position ->
+                    val timeUs = (duration * position * 1000).toLong()
+                    runCatching {
+                        retriever.getScaledFrameAtTime(timeUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, 96, 96)
+                    }.getOrNull()?.let { frame -> hashBitmap(frame).also { frame.recycle() } }
+                }
+            } else emptyList()
+            VideoInfo(duration, width, height, hashes.joinToString(","))
         } catch (_: Exception) {
-            null
+            VideoInfo(0L, 0, 0, "")
+        } finally {
+            runCatching { retriever.release() }
         }
     }
 

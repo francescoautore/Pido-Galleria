@@ -17,7 +17,7 @@ import kotlin.math.abs
  */
 object PhotoAnalyzer {
     data class Quality(val width: Int, val height: Int, val sharpness: Double)
-    data class Faces(val total: Int, val engaged: Int)
+    data class Faces(val total: Int, val looking: Int, val engaged: Int)
 
     fun createFaceDetector(): FaceDetector = FaceDetection.getClient(
         FaceDetectorOptions.Builder()
@@ -57,13 +57,13 @@ object PhotoAnalyzer {
         } else {
             try {
                 val faces = Tasks.await(detector.process(InputImage.fromBitmap(bitmap, 0)))
-                val engaged = faces.count { face ->
-                    val smiling = (face.smilingProbability ?: 0f) >= 0.6f
+                val looking = faces.filter { face ->
                     val eyesOpen = (face.leftEyeOpenProbability ?: 1f) >= 0.4f && (face.rightEyeOpenProbability ?: 1f) >= 0.4f
-                    val lookingAtCamera = abs(face.headEulerAngleY) <= 18f && abs(face.headEulerAngleX) <= 18f
-                    smiling && eyesOpen && lookingAtCamera
+                    val facingCamera = abs(face.headEulerAngleY) <= 18f && abs(face.headEulerAngleX) <= 18f
+                    eyesOpen && facingCamera
                 }
-                Faces(faces.size, engaged)
+                val engaged = looking.count { (it.smilingProbability ?: 0f) >= 0.6f }
+                Faces(faces.size, looking.size, engaged)
             } finally {
                 bitmap.recycle()
             }

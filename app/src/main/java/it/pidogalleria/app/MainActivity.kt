@@ -29,6 +29,7 @@ import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.InsertDriveFile
 import androidx.compose.material.icons.filled.MusicNote
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.AlertDialog
@@ -150,9 +151,14 @@ class MainActivity : ComponentActivity() {
                     delay(400)
                 }
             }
-            var criterion by remember {
-                mutableStateOf(runCatching { KeepCriterion.valueOf(prefs.getString("keep_criterion", null) ?: "") }.getOrDefault(KeepCriterion.RESOLUTION))
+            // Foto e video presenti sul telefono ma non visibili nella galleria.
+            val hiddenMedia by produceState<List<MediaFile>>(initialValue = emptyList(), allMedia) {
+                val current = allMedia
+                value = if (current == null) emptyList() else withContext(Dispatchers.IO) {
+                    runCatching { GalleryHelper.notInGallery(this@MainActivity, current) }.getOrDefault(emptyList())
+                }
             }
+            var showMoveConfirm by remember { mutableStateOf(false) }
             var pendingBatch by remember { mutableStateOf(0) }
             var backgroundEnabled by remember { mutableStateOf(prefs.getBoolean("background_enabled", false)) }
             var showDeleteConfirm by remember { mutableStateOf(false) }
@@ -200,12 +206,9 @@ class MainActivity : ComponentActivity() {
                     media = allMedia,
                     keepFlags = keepFlags,
                     photoStats = photoStats,
-                    criterion = criterion,
-                    onCriterionChange = { value ->
-                        criterion = value
-                        prefs.edit().putString("keep_criterion", value.name).apply()
-                    },
-                    onAnalyzePhotos = { files, withFaces, onProgress -> analyzePhotos(files, withFaces, onProgress) },
+                    hiddenMedia = hiddenMedia,
+                    onMoveHiddenClick = { showMoveConfirm = true },
+                    onAnalyzePhotos = { files, onProgress -> analyzePhotos(files, true, onProgress) },
                     scanning = scanning,
                     lastScanText = lastScanText,
                     backgroundEnabled = backgroundEnabled,
@@ -242,6 +245,20 @@ class MainActivity : ComponentActivity() {
                         }) { Text("Continua") }
                     },
                     dismissButton = { TextButton(onClick = { showDeleteConfirm = false }) { Text("Annulla") } }
+                )
+            }
+            if (showMoveConfirm) {
+                AlertDialog(
+                    onDismissRequest = { showMoveConfirm = false },
+                    title = { Text("Mettere in galleria?") },
+                    text = { Text("${hiddenMedia.size} foto e video non compaiono nella galleria perché stanno in cartelle nascoste. Verranno spostati nell’album “${GalleryHelper.SAVED_ALBUM}” (cartella Immagini) e diventeranno visibili. Le app che li avevano salvati non li troveranno più nella cartella originale.") },
+                    confirmButton = {
+                        TextButton(onClick = {
+                            showMoveConfirm = false
+                            moveToGallery(hiddenMedia)
+                        }) { Text("Sposta in galleria") }
+                    },
+                    dismissButton = { TextButton(onClick = { showMoveConfirm = false }) { Text("Annulla") } }
                 )
             }
             if (showAccessRationale) {
@@ -281,7 +298,7 @@ class MainActivity : ComponentActivity() {
                     val quality = if (old != null) PhotoAnalyzer.Quality(old.width, old.height, old.sharpness) else PhotoAnalyzer.quality(path)
                     val faces = when {
                         detector != null -> PhotoAnalyzer.faces(detector, path)
-                        old != null && old.facesAnalyzed -> PhotoAnalyzer.Faces(old.faces, old.engagedFaces)
+                        old != null && old.facesAnalyzed -> PhotoAnalyzer.Faces(old.faces, old.lookingFaces, old.engagedFaces)
                         else -> null
                     }
                     buffer += PhotoStats(
@@ -291,6 +308,7 @@ class MainActivity : ComponentActivity() {
                         sharpness = quality?.sharpness ?: 0.0,
                         faces = faces?.total ?: 0,
                         engagedFaces = faces?.engaged ?: 0,
+                        lookingFaces = faces?.looking ?: 0,
                         facesAnalyzed = faces != null || (withFaces && detector != null),
                         sizeBytes = file.sizeBytes,
                         dateModified = file.dateAdded
@@ -304,6 +322,23 @@ class MainActivity : ComponentActivity() {
             }
         } finally {
             detector?.close()
+        }
+    }
+
+    private fun moveToGallery(files: List<MediaFile>) {
+        if (files.isEmpty()) return
+        Toast.makeText(this, "Spostamento di ${files.size} file in “${GalleryHelper.SAVED_ALBUM}”…", Toast.LENGTH_SHORT).show()
+        lifecycleScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                val result = GalleryHelper.moveToSavedAlbum(this@MainActivity, files)
+                result.moved.forEach { (item, destination) ->
+                    runCatching { db.mediaDao().moveUri(item.uri, Uri.fromFile(destination).toString(), destination.name) }
+                }
+                result
+            }
+            val message = if (result.failed == 0) "${result.moved.size} file ora sono in galleria, album “${GalleryHelper.SAVED_ALBUM}”"
+            else "${result.moved.size} spostati in galleria; ${result.failed} non spostati"
+            Toast.makeText(this@MainActivity, message, Toast.LENGTH_LONG).show()
         }
     }
 
@@ -356,7 +391,7 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-private enum class GroupType { EXACT, SIMILAR_PHOTO, SIMILAR_AUDIO, SIMILAR_NAME }
+private enum class GroupType { EXACT, SIMILAR_PHOTO, SIMILAR_VIDEO, SIMILAR_AUDIO, SIMILAR_NAME, SOCIAL_VIDEOS }
 
 private data class MediaGroup(
     val id: String,
@@ -369,28 +404,41 @@ private data class MediaGroup(
     val largestUri: String? = files.maxByOrNull { it.sizeBytes }?.uri
     val totalBytes: Long = files.sumOf { it.sizeBytes }
 }
-private enum class MediaFilter { ALL, PHOTOS, AUDIO, DOCUMENTS, OTHER }
-enum class KeepCriterion { RESOLUTION, SMILES }
+private enum class MediaFilter { ALL, PHOTOS, VIDEOS, AUDIO, DOCUMENTS, OTHER }
+
+private data class GroupsResult(val groups: List<MediaGroup>, val socialUris: Set<String>)
 
 private const val GROUPS_PER_BATCH = 30
 private const val INITIAL_FILES_PER_GROUP = 20
 private const val MORE_FILES_STEP = 100
 
-/** Quale file del gruppo tenere: per le foto simili secondo il criterio scelto, altrimenti il più grande. */
-private fun pickKeeper(group: MediaGroup, stats: Map<String, PhotoStats>, criterion: KeepCriterion): String? {
-    if (group.type != GroupType.SIMILAR_PHOTO) return group.largestUri
+/**
+ * Quale file del gruppo tenere.
+ * Foto simili: prima chi ha più persone che guardano la fotocamera, poi più sorrisi, poi la
+ * definizione (risoluzione e nitidezza). Video simili: risoluzione più alta. Video dei social: nessuno.
+ * I video scaricati dai social perdono sempre il confronto.
+ */
+private fun pickKeeper(group: MediaGroup, stats: Map<String, PhotoStats>, socialUris: Set<String>): String? {
     fun statsOf(file: MediaFile) = stats[file.uri]?.takeIf { it.matches(file) }
-    val byQuality = compareBy<MediaFile>({ statsOf(it)?.pixels ?: 0L }, { statsOf(it)?.sharpness ?: 0.0 }, { it.sizeBytes })
-    val comparator = if (criterion == KeepCriterion.SMILES) {
-        compareBy<MediaFile> { statsOf(it)?.takeIf { s -> s.facesAnalyzed }?.engagedFaces ?: -1 }.then(byQuality)
-    } else {
-        byQuality
+    val notSocial = compareBy<MediaFile> { if (it.uri in socialUris) 0 else 1 }
+    val comparator = when (group.type) {
+        GroupType.SOCIAL_VIDEOS -> return null
+        GroupType.SIMILAR_PHOTO -> compareBy<MediaFile>(
+            { statsOf(it)?.takeIf { s -> s.facesAnalyzed }?.lookingFaces ?: -1 },
+            { statsOf(it)?.takeIf { s -> s.facesAnalyzed }?.engagedFaces ?: -1 },
+            { statsOf(it)?.pixels ?: 0L },
+            { statsOf(it)?.sharpness ?: 0.0 },
+            { it.sizeBytes }
+        )
+        GroupType.SIMILAR_VIDEO, GroupType.EXACT -> notSocial.thenBy { (it.videoWidth ?: 0).toLong() * (it.videoHeight ?: 0) }.thenBy { it.sizeBytes }
+        else -> compareBy { it.sizeBytes }
     }
     return group.files.maxWithOrNull(comparator)?.uri
 }
 
 private fun fileDetails(file: MediaFile, stats: PhotoStats?): String = buildString {
     if (stats != null && stats.width > 0) append("${stats.width}×${stats.height} · ")
+    else if ((file.videoWidth ?: 0) > 0) append("${file.videoWidth}×${file.videoHeight} · ")
     append(formatSize(file.sizeBytes))
     if (file.durationMs > 0) append(" · ${formatDuration(file.durationMs)}")
     if (stats != null && stats.facesAnalyzed) {
@@ -398,7 +446,7 @@ private fun fileDetails(file: MediaFile, stats: PhotoStats?): String = buildStri
         append(
             when {
                 stats.faces == 0 -> "nessun volto"
-                else -> "${stats.engagedFaces} di ${stats.faces} ${if (stats.faces == 1) "volto sorride" else "volti sorridono"} in camera"
+                else -> "${stats.lookingFaces} di ${stats.faces} guardano in camera, ${stats.engagedFaces} sorridono"
             }
         )
     }
@@ -407,8 +455,8 @@ private fun fileDetails(file: MediaFile, stats: PhotoStats?): String = buildStri
 @Composable
 private fun PidoScreen(
     media: List<MediaFile>?, keepFlags: Map<String, Boolean>, photoStats: Map<String, PhotoStats>,
-    criterion: KeepCriterion, onCriterionChange: (KeepCriterion) -> Unit,
-    onAnalyzePhotos: suspend (List<MediaFile>, Boolean, (Int, Int) -> Unit) -> Unit,
+    hiddenMedia: List<MediaFile>, onMoveHiddenClick: () -> Unit,
+    onAnalyzePhotos: suspend (List<MediaFile>, (Int, Int) -> Unit) -> Unit,
     scanning: Boolean, lastScanText: String, backgroundEnabled: Boolean,
     progressFraction: Float, progressCurrent: Int, progressTotal: Int, progressStage: String,
     hasAccess: Boolean, onScan: () -> Unit, onRequestAccess: () -> Unit,
@@ -419,14 +467,17 @@ private fun PidoScreen(
     var batchIndex by rememberSaveable { mutableStateOf(0) }
     // null = gruppi ancora in elaborazione. Il calcolo dipende solo dal contenuto del catalogo,
     // non dal filtro né dalle spunte "Mantieni".
-    val allGroups by produceState<List<MediaGroup>?>(initialValue = null, media) {
+    val groupsResult by produceState<GroupsResult?>(initialValue = null, media) {
         if (media != null) value = withContext(Dispatchers.Default) { buildGroups(media) }
     }
+    val allGroups = groupsResult?.groups
+    val socialUris = groupsResult?.socialUris.orEmpty()
     val groups = remember(allGroups, filter) {
         allGroups?.filter { group ->
             when (filter) {
                 MediaFilter.ALL -> true
                 MediaFilter.PHOTOS -> group.kind == "image"
+                MediaFilter.VIDEOS -> group.kind == "video"
                 MediaFilter.AUDIO -> group.kind == "audio"
                 MediaFilter.DOCUMENTS -> group.kind == "document"
                 MediaFilter.OTHER -> group.kind == "file"
@@ -436,11 +487,12 @@ private fun PidoScreen(
     val batches = remember(groups) { groups.orEmpty().chunked(GROUPS_PER_BATCH) }
     val currentBatchIndex = batchIndex.coerceIn(0, (batches.size - 1).coerceAtLeast(0))
     val batch = batches.getOrNull(currentBatchIndex).orEmpty()
-    val keepers = remember(groups, photoStats, criterion) {
-        groups.orEmpty().associate { it.id to pickKeeper(it, photoStats, criterion) }
+    val keepers = remember(groups, photoStats, socialUris) {
+        groups.orEmpty().associate { it.id to pickKeeper(it, photoStats, socialUris) }
     }
+    // Default: nei gruppi si tiene solo il migliore; i video scaricati dai social sono sempre spuntati.
     fun isKept(group: MediaGroup, file: MediaFile): Boolean =
-        keepFlags[file.uri] ?: (group.keepAllByDefault || file.uri == keepers[group.id])
+        keepFlags[file.uri] ?: (file.uri !in socialUris && (group.keepAllByDefault || file.uri == keepers[group.id]))
     val batchCandidates = remember(batch, keepFlags, keepers) {
         batch.flatMap { group -> group.files.filterNot { isKept(group, it) } }
     }
@@ -450,15 +502,14 @@ private fun PidoScreen(
     val hasSimilarPhotos = remember(allGroups) { allGroups.orEmpty().any { it.type == GroupType.SIMILAR_PHOTO } }
 
     // Analisi delle foto simili: prima quelle dello scaglione aperto, poi le altre.
-    // Il rilevamento volti, più lento, gira solo con il criterio "sorrisi".
     var analysisProgress by remember { mutableStateOf<Pair<Int, Int>?>(null) }
-    LaunchedEffect(allGroups, criterion, currentBatchIndex, filter) {
+    LaunchedEffect(allGroups, currentBatchIndex, filter) {
         val similar = allGroups.orEmpty().filter { it.type == GroupType.SIMILAR_PHOTO }
         if (similar.isEmpty()) return@LaunchedEffect
         val first = batch.filter { it.type == GroupType.SIMILAR_PHOTO }.flatMap { it.files }
         val ordered = (first + similar.flatMap { it.files }).distinctBy { it.uri }
         try {
-            onAnalyzePhotos(ordered, criterion == KeepCriterion.SMILES) { done, total -> analysisProgress = done to total }
+            onAnalyzePhotos(ordered) { done, total -> analysisProgress = done to total }
         } finally {
             analysisProgress = null
         }
@@ -466,6 +517,7 @@ private fun PidoScreen(
 
     var visibleCounts by remember { mutableStateOf(emptyMap<String, Int>()) }
     var viewer by remember { mutableStateOf<Pair<MediaGroup, Int>?>(null) }
+    var hiddenViewer by remember { mutableStateOf<Int?>(null) }
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
     fun goToBatch(index: Int) {
@@ -544,22 +596,30 @@ private fun PidoScreen(
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth().padding(top = 8.dp).horizontalScroll(rememberScrollState())) {
                         listOf(
-                            MediaFilter.ALL to "Tutti", MediaFilter.PHOTOS to "Foto", MediaFilter.AUDIO to "Audio",
-                            MediaFilter.DOCUMENTS to "Documenti", MediaFilter.OTHER to "Altri file e video"
+                            MediaFilter.ALL to "Tutti", MediaFilter.PHOTOS to "Foto", MediaFilter.VIDEOS to "Video",
+                            MediaFilter.AUDIO to "Audio", MediaFilter.DOCUMENTS to "Documenti", MediaFilter.OTHER to "Altri file"
                         ).forEach { (value, label) ->
                             FilterChip(selected = filter == value, onClick = { filter = value; batchIndex = 0 }, label = { Text(label) })
                         }
                     }
-                    if (hasSimilarPhotos) {
-                        Text("Nelle foto simili tieni quella con…", color = Muted, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 10.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())) {
-                            FilterChip(selected = criterion == KeepCriterion.RESOLUTION, onClick = { onCriterionChange(KeepCriterion.RESOLUTION) }, label = { Text("Definizione migliore") })
-                            FilterChip(selected = criterion == KeepCriterion.SMILES, onClick = { onCriterionChange(KeepCriterion.SMILES) }, label = { Text("Più sorrisi verso la fotocamera") })
+                    if (hiddenMedia.isNotEmpty()) {
+                        Card(colors = CardDefaults.cardColors(containerColor = Color.White), shape = RoundedCornerShape(18.dp), modifier = Modifier.padding(top = 12.dp)) {
+                            Column(Modifier.fillMaxWidth().padding(16.dp)) {
+                                Text("${hiddenMedia.size} foto e video non sono in galleria", fontWeight = FontWeight.SemiBold)
+                                Text("Stanno in cartelle nascoste o escluse dalla galleria. Puoi spostarli nell’album “${GalleryHelper.SAVED_ALBUM}”.", color = Muted, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 4.dp))
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 8.dp)) {
+                                    OutlinedButton(onClick = { hiddenViewer = 0 }) { Text("Rivedi") }
+                                    Button(onClick = onMoveHiddenClick) { Text("Metti in galleria") }
+                                }
+                            }
                         }
+                    }
+                    if (hasSimilarPhotos) {
+                        Text("Foto simili: resta spuntata per l’eliminazione ogni foto tranne la migliore (più persone che guardano la fotocamera, poi più sorrisi, poi definizione).", color = Muted, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 10.dp))
                         analysisProgress?.let { (done, total) ->
                             LinearProgressIndicator(progress = { if (total == 0) 0f else done.toFloat() / total }, modifier = Modifier.fillMaxWidth().padding(top = 8.dp), color = Sage)
                             Text(
-                                "${if (criterion == KeepCriterion.SMILES) "Analisi di volti e definizione" else "Analisi della definizione"}: $done di $total foto. Le spunte si aggiornano man mano.",
+                                "Analisi di volti e definizione: $done di $total foto. Le spunte si aggiornano man mano.",
                                 color = Muted, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 4.dp)
                             )
                         }
@@ -617,7 +677,8 @@ private fun PidoScreen(
                             group = group,
                             file = file,
                             keep = isKept(group, file),
-                            suggested = group.type == GroupType.SIMILAR_PHOTO && file.uri == keepers[group.id],
+                            suggested = group.type != GroupType.SIMILAR_NAME && group.type != GroupType.SOCIAL_VIDEOS && group.files.size > 1 && file.uri == keepers[group.id],
+                            social = file.uri in socialUris,
                             details = fileDetails(file, photoStats[file.uri]?.takeIf { it.matches(file) }),
                             onKeepChange = onKeepChange,
                             onPlay = onPlay,
@@ -651,10 +712,22 @@ private fun PidoScreen(
             files = previewable,
             startIndex = previewable.indexOfFirst { it.uri == startFile?.uri }.coerceAtLeast(0),
             isKept = { isKept(group, it) },
-            isSuggested = { group.type == GroupType.SIMILAR_PHOTO && it.uri == keepers[group.id] },
+            isSuggested = { group.type != GroupType.SIMILAR_NAME && group.type != GroupType.SOCIAL_VIDEOS && it.uri == keepers[group.id] },
             details = { fileDetails(it, photoStats[it.uri]?.takeIf { s -> s.matches(it) }) },
             onKeepChange = onKeepChange,
             onDismiss = { viewer = null }
+        )
+    }
+    hiddenViewer?.let { start ->
+        MediaViewer(
+            files = hiddenMedia,
+            startIndex = start,
+            isKept = { true },
+            isSuggested = { false },
+            details = { file -> "${fileDetails(file, null)} · cartella ${Uri.parse(file.uri).path?.substringBeforeLast('/')?.substringAfterLast('/') ?: ""}" },
+            onKeepChange = { _, _ -> },
+            onDismiss = { hiddenViewer = null },
+            showKeep = false
         )
     }
 }
@@ -690,6 +763,7 @@ private fun GroupHeader(group: MediaGroup) {
                     when (group.kind) {
                         "image" -> Icons.Default.Image
                         "audio" -> Icons.Default.MusicNote
+                        "video" -> Icons.Default.PlayArrow
                         else -> Icons.Default.InsertDriveFile
                     },
                     contentDescription = null,
@@ -707,7 +781,7 @@ private fun GroupHeader(group: MediaGroup) {
 
 @Composable
 private fun FileRow(
-    group: MediaGroup, file: MediaFile, keep: Boolean, suggested: Boolean, details: String,
+    group: MediaGroup, file: MediaFile, keep: Boolean, suggested: Boolean, social: Boolean, details: String,
     onKeepChange: (MediaFile, Boolean) -> Unit, onPlay: (MediaFile) -> Unit, onOpen: () -> Unit
 ) {
     val previewable = file.isPreviewable()
@@ -737,7 +811,8 @@ private fun FileRow(
                     Text(file.displayName, maxLines = 2, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.Medium)
                     Text(details, color = Muted, style = MaterialTheme.typography.bodySmall)
                     if (suggested) Text("Consigliata da tenere", color = Sage, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold)
-                    if (group.kind == "document" || group.kind == "file") {
+                    if (social) Text("Video scaricato da social", color = Color(0xFFB3261E), style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold)
+                    if (group.kind == "document" || group.kind == "file" || group.kind == "video") {
                         val folder = Uri.parse(file.uri).path?.substringBeforeLast('/')?.substringAfterLast('/') ?: ""
                         Text(folder, maxLines = 1, overflow = TextOverflow.Ellipsis, color = Muted, style = MaterialTheme.typography.labelSmall)
                     }
@@ -772,7 +847,8 @@ private fun GroupFooter(hidden: Int, onShowMore: () -> Unit) {
     }
 }
 
-private fun buildGroups(media: List<MediaFile>): List<MediaGroup> {
+private fun buildGroups(media: List<MediaFile>): GroupsResult {
+    val socialUris = media.filter { GalleryHelper.socialSource(it) != null }.mapTo(HashSet()) { it.uri }
     val result = mutableListOf<MediaGroup>()
     val used = mutableSetOf<String>()
     media.filter { it.sha256.isNotBlank() && it.sizeBytes > 0 }.groupBy { it.sha256 }.values.filter { it.size > 1 }.forEach { matches ->
@@ -786,6 +862,43 @@ private fun buildGroups(media: List<MediaFile>): List<MediaGroup> {
     remainingImages.forEach { item -> item.perceptualHash?.let { imageTree.add(it, item) } }
     imageTree.groups().filter { it.size > 1 }.forEachIndexed { index, group ->
         result += MediaGroup("photo-similar-$index-${group.first().uri.hashCode()}", "image", "Foto visivamente simili", group, GroupType.SIMILAR_PHOTO)
+        used += group.map { it.uri }
+    }
+
+    // Video simili: durata quasi uguale e fotogrammi al 25%, 50% e 75% visivamente uguali.
+    val remainingVideos = media.filter { it.kind == "video" && it.uri !in used && it.durationMs > 0 && !it.videoHashes.isNullOrBlank() }
+        .sortedBy { it.durationMs }
+    val videoHashes = remainingVideos.map { video -> video.videoHashes!!.split(',').mapNotNull { it.toLongOrNull() } }
+    val videoParents = IntArray(remainingVideos.size) { it }
+    fun videoRoot(index: Int): Int {
+        var current = index
+        while (videoParents[current] != current) {
+            videoParents[current] = videoParents[videoParents[current]]
+            current = videoParents[current]
+        }
+        return current
+    }
+    for (i in remainingVideos.indices) {
+        val base = remainingVideos[i].durationMs
+        val tolerance = maxOf(1500L, (base * 0.03).toLong())
+        var j = i + 1
+        while (j < remainingVideos.size && remainingVideos[j].durationMs - base <= tolerance) {
+            val a = videoHashes[i]
+            val b = videoHashes[j]
+            if (a.size == b.size && a.isNotEmpty()) {
+                val distances = a.indices.map { java.lang.Long.bitCount(a[it] xor b[it]) }
+                if (distances.average() <= 10.0 && distances.max() <= 16) {
+                    val ri = videoRoot(i)
+                    val rj = videoRoot(j)
+                    if (ri != rj) videoParents[rj] = ri
+                }
+            }
+            j++
+        }
+    }
+    remainingVideos.indices.groupBy { videoRoot(it) }.values.filter { it.size > 1 }.forEach { indexes ->
+        val group = indexes.map { remainingVideos[it] }
+        result += MediaGroup("video-similar-${group.first().uri.hashCode()}", "video", "Video visivamente simili", group, GroupType.SIMILAR_VIDEO)
         used += group.map { it.uri }
     }
 
@@ -806,20 +919,32 @@ private fun buildGroups(media: List<MediaFile>): List<MediaGroup> {
         }
     }
 
-    result += similarNameGroups(media.filter { it.uri !in used })
+    // Video scaricati dai social non già in altri gruppi: un gruppo per provenienza, tutti spuntati.
+    media.filter { it.uri in socialUris && it.uri !in used }
+        .groupBy { GalleryHelper.socialSource(it) ?: "Social" }
+        .forEach { (source, videos) ->
+            result += MediaGroup("social-$source", "video", "Video scaricati da $source", videos.sortedByDescending { it.dateAdded }, GroupType.SOCIAL_VIDEOS)
+            used += videos.map { it.uri }
+        }
+
+    // Il confronto per nome vale solo per documenti, audio e altri file: per foto e video
+    // conta il contenuto visivo, e nomi tipo IMG_0001/IMG_0002 sono foto diverse.
+    result += similarNameGroups(media.filter { it.uri !in used && it.kind != "image" && it.kind != "video" })
     // Le chiavi della LazyColumn devono essere uniche, altrimenti l'app si chiude.
     val seenIds = HashSet<String>()
     val unique = result.mapIndexed { index, group -> if (seenIds.add(group.id)) group else group.copy(id = "${group.id}-$index") }
-    return unique.sortedWith(
+    val sorted = unique.sortedWith(
         compareBy<MediaGroup> {
             when (it.kind) {
                 "image" -> 0
-                "audio" -> 1
-                "document" -> 2
-                else -> 3
+                "video" -> 1
+                "audio" -> 2
+                "document" -> 3
+                else -> 4
             }
         }.thenBy { it.label }
     )
+    return GroupsResult(sorted, socialUris)
 }
 
 private fun similarNameGroups(items: List<MediaFile>): List<MediaGroup> {

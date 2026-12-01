@@ -2,6 +2,7 @@ package it.pidogalleria.app
 
 import android.content.Context
 import androidx.room.Database
+import androidx.room.ColumnInfo
 import androidx.room.Dao
 import androidx.room.Entity
 import androidx.room.PrimaryKey
@@ -26,7 +27,11 @@ data class MediaFile(
     val perceptualHash: Long? = null,
     val audioTitleKey: String = "",
     val keepForNow: Boolean? = null,
-    val scanToken: Long = 0
+    val scanToken: Long = 0,
+    // Solo per i video: impronte di tre fotogrammi ("h1,h2,h3") e risoluzione.
+    val videoHashes: String? = null,
+    val videoWidth: Int? = null,
+    val videoHeight: Int? = null
 )
 
 data class KeepFlag(val uri: String, val keepForNow: Boolean)
@@ -54,6 +59,9 @@ interface MediaDao {
     @Query("UPDATE media SET keepForNow = NULL WHERE uri = :uri")
     suspend fun clearKeep(uri: String)
 
+    @Query("UPDATE media SET uri = :newUri, displayName = :displayName WHERE uri = :oldUri")
+    suspend fun moveUri(oldUri: String, newUri: String, displayName: String)
+
     @Query("DELETE FROM media WHERE uri IN (:uris)")
     suspend fun deleteUris(uris: List<String>)
 }
@@ -70,10 +78,13 @@ data class PhotoStats(
     val height: Int,
     val sharpness: Double,
     val faces: Int,
+    /** Volti che sorridono guardando la fotocamera. */
     val engagedFaces: Int,
     val facesAnalyzed: Boolean,
     val sizeBytes: Long,
-    val dateModified: Long
+    val dateModified: Long,
+    /** Volti rivolti verso la fotocamera con gli occhi aperti (criterio principale). */
+    @ColumnInfo(defaultValue = "0") val lookingFaces: Int = 0
 ) {
     val pixels: Long get() = width.toLong() * height.toLong()
     fun matches(file: MediaFile): Boolean = sizeBytes == file.sizeBytes && dateModified == file.dateAdded
@@ -94,7 +105,7 @@ interface PhotoStatsDao {
     suspend fun deleteOrphans()
 }
 
-@Database(entities = [MediaFile::class, PhotoStats::class], version = 2, exportSchema = false)
+@Database(entities = [MediaFile::class, PhotoStats::class], version = 3, exportSchema = false)
 abstract class AppDatabase : RoomDatabase() {
     abstract fun mediaDao(): MediaDao
     abstract fun photoStatsDao(): PhotoStatsDao
@@ -107,7 +118,19 @@ abstract class AppDatabase : RoomDatabase() {
                 context.applicationContext,
                 AppDatabase::class.java,
                 "pido-galleria.db"
-            ).addMigrations(MIGRATION_1_2).build().also { instance = it }
+            ).addMigrations(MIGRATION_1_2, MIGRATION_2_3).build().also { instance = it }
+        }
+
+        // Campi per i video simili e conteggio di chi guarda la fotocamera. Le foto già analizzate
+        // vengono rianalizzate per i volti; il catalogo resta.
+        private val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `media` ADD COLUMN `videoHashes` TEXT")
+                db.execSQL("ALTER TABLE `media` ADD COLUMN `videoWidth` INTEGER")
+                db.execSQL("ALTER TABLE `media` ADD COLUMN `videoHeight` INTEGER")
+                db.execSQL("ALTER TABLE `photo_stats` ADD COLUMN `lookingFaces` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("UPDATE `photo_stats` SET `facesAnalyzed` = 0")
+            }
         }
 
         // Aggiunge solo la nuova tabella: il catalogo esistente resta, niente nuova scansione.
