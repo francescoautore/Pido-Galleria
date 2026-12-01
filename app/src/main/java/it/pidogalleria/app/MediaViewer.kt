@@ -3,6 +3,7 @@ package it.pidogalleria.app
 import android.net.Uri
 import android.widget.MediaController
 import android.widget.VideoView
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -130,6 +131,7 @@ internal fun MediaViewer(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun ZoomableImage(file: MediaFile) {
     var scale by remember { mutableFloatStateOf(1f) }
