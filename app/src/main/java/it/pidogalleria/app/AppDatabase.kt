@@ -38,8 +38,8 @@ interface MediaDao {
     @Upsert
     suspend fun upsertAll(items: List<MediaFile>)
 
-    @Query("DELETE FROM media WHERE scanToken != :token AND kind = :kind")
-    suspend fun deleteNotSeen(token: Long, kind: String)
+    @Query("DELETE FROM media WHERE scanToken != :token")
+    suspend fun deleteNotSeen(token: Long)
 
     @Query("UPDATE media SET keepForNow = :keep WHERE uri = :uri")
     suspend fun setKeep(uri: String, keep: Boolean)

@@ -1,85 +1,198 @@
 package it.pidogalleria.app
 
-import android.content.ContentUris
 import android.content.Context
-import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.media.MediaMetadataRetriever
 import android.net.Uri
-import android.provider.MediaStore
-import androidx.core.content.ContextCompat
+import android.os.Environment
+import android.os.SystemClock
+import android.os.storage.StorageManager
+import android.webkit.MimeTypeMap
+import java.io.File
 import java.security.MessageDigest
+import java.util.ArrayDeque
 import java.util.Locale
 import kotlin.math.cos
 
 object MediaScanner {
-    fun hasImageAccess(context: Context): Boolean = granted(context, "android.permission.READ_MEDIA_IMAGES") ||
-        granted(context, "android.permission.READ_MEDIA_VISUAL_USER_SELECTED") || granted(context, "android.permission.READ_EXTERNAL_STORAGE")
+    fun hasStorageAccess(context: Context): Boolean =
+        Environment.isExternalStorageManager()
 
-    fun hasAudioAccess(context: Context): Boolean = granted(context, "android.permission.READ_MEDIA_AUDIO") || granted(context, "android.permission.READ_EXTERNAL_STORAGE")
+    fun scan(
+        context: Context,
+        previous: Map<String, MediaFile>,
+        token: Long,
+        onProgress: (fraction: Float, completedFiles: Int, totalFiles: Int, stage: String) -> Unit
+    ): List<MediaFile> {
+        if (!hasStorageAccess(context)) throw SecurityException("Concedi l’accesso a tutti i file per avviare la scansione")
 
-    fun scan(context: Context, previous: Map<String, MediaFile>, token: Long): List<MediaFile> {
-        val output = mutableListOf<MediaFile>()
-        if (hasImageAccess(context)) {
-            val collection = MediaStore.Images.Media.EXTERNAL_CONTENT_URI
-            val projection = arrayOf(MediaStore.Images.Media._ID, MediaStore.Images.Media.DISPLAY_NAME, MediaStore.Images.Media.SIZE, MediaStore.Images.Media.DATE_ADDED, MediaStore.Images.Media.MIME_TYPE)
-            context.contentResolver.query(collection, projection, null, null, "${MediaStore.Images.Media.DATE_ADDED} DESC")?.use { cursor ->
-                val idCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media._ID)
-                val nameCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.DISPLAY_NAME)
-                val sizeCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.SIZE)
-                val dateCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.DATE_ADDED)
-                val mimeCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.MIME_TYPE)
-                while (cursor.moveToNext()) {
-                    val uri = ContentUris.withAppendedId(collection, cursor.getLong(idCol))
-                    val name = cursor.getString(nameCol) ?: "Immagine"
-                    output += indexOne(context, previous[uri.toString()], uri, name, "image", cursor.getString(mimeCol) ?: "image/*", cursor.getLong(sizeCol), cursor.getLong(dateCol), 0L, token)
-                }
+        val files = collectFiles(context, onProgress)
+        val total = files.size
+        if (total == 0) {
+            onProgress(1f, 0, 0, "Nessun file accessibile trovato")
+            return emptyList()
+        }
+
+        val output = ArrayList<MediaFile>(total)
+        var lastReportAt = 0L
+        var lastReportedFraction = -1f
+        fun report(fraction: Float, completed: Int, stage: String, force: Boolean = false) {
+            val bounded = fraction.coerceIn(0f, 1f)
+            val now = SystemClock.elapsedRealtime()
+            if (force || bounded - lastReportedFraction >= 0.002f || now - lastReportAt >= 300L) {
+                onProgress(bounded, completed.coerceIn(0, total), total, stage)
+                lastReportedFraction = bounded
+                lastReportAt = now
             }
         }
-        if (hasAudioAccess(context)) {
-            val collection = MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
-            val projection = arrayOf(MediaStore.Audio.Media._ID, MediaStore.Audio.Media.DISPLAY_NAME, MediaStore.Audio.Media.SIZE, MediaStore.Audio.Media.DATE_ADDED, MediaStore.Audio.Media.MIME_TYPE, MediaStore.Audio.Media.DURATION, MediaStore.Audio.Media.TITLE)
-            context.contentResolver.query(collection, projection, null, null, "${MediaStore.Audio.Media.DATE_ADDED} DESC")?.use { cursor ->
-                val idCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media._ID)
-                val nameCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DISPLAY_NAME)
-                val sizeCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.SIZE)
-                val dateCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DATE_ADDED)
-                val mimeCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.MIME_TYPE)
-                val durationCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DURATION)
-                val titleCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.TITLE)
-                while (cursor.moveToNext()) {
-                    val uri = ContentUris.withAppendedId(collection, cursor.getLong(idCol))
-                    val name = cursor.getString(nameCol) ?: "Audio"
-                    val title = cursor.getString(titleCol).orEmpty().ifBlank { name }
-                    output += indexOne(context, previous[uri.toString()], uri, name, "audio", cursor.getString(mimeCol) ?: "audio/*", cursor.getLong(sizeCol), cursor.getLong(dateCol), cursor.getLong(durationCol), token, title)
+
+        files.forEachIndexed { index, file ->
+            val uri = Uri.fromFile(file)
+            val uriString = uri.toString()
+            val old = previous[uriString]
+            val bytes = file.length().coerceAtLeast(0L)
+            val modifiedAtMillis = file.lastModified().coerceAtLeast(0L)
+            val extension = file.extension.lowercase(Locale.ROOT)
+            val mime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(extension) ?: "application/octet-stream"
+            val kind = kindFor(mime, extension)
+            val unchanged = old != null && old.sizeBytes == bytes && old.dateAdded == modifiedAtMillis && old.sha256.isNotBlank()
+
+            val sha = if (unchanged) {
+                old!!.sha256
+            } else {
+                sha256(file) { bytesRead ->
+                    val part = if (bytes == 0L) 1f else (bytesRead.toFloat() / bytes).coerceIn(0f, 1f)
+                    report((index + part * 0.85f) / total, index, "Calcolo impronte dei file")
                 }
             }
+
+            val perceptual = when {
+                kind != "image" -> null
+                unchanged -> old?.perceptualHash
+                else -> perceptualHash(context, uri)
+            }
+            val (duration, audioTitle) = if (kind == "audio") {
+                if (unchanged && old != null) old.durationMs to old.audioTitleKey
+                else audioInfo(file)
+            } else 0L to ""
+
+            output += MediaFile(
+                uri = uriString,
+                displayName = file.name.ifBlank { "File senza nome" },
+                kind = kind,
+                mimeType = mime,
+                sizeBytes = bytes,
+                dateAdded = modifiedAtMillis,
+                durationMs = duration,
+                sha256 = sha,
+                perceptualHash = perceptual,
+                audioTitleKey = audioTitle,
+                keepForNow = old?.keepForNow,
+                scanToken = token
+            )
+            report((index + 1f) / total, index + 1, "Analizzati ${index + 1} di $total file", force = index == total - 1)
         }
+        onProgress(1f, total, total, "Scansione completata")
         return output
     }
 
-    private fun indexOne(context: Context, old: MediaFile?, uri: Uri, name: String, kind: String, mime: String, size: Long, date: Long, duration: Long, token: Long, title: String = ""): MediaFile {
-        if (old != null && old.sizeBytes == size && old.dateAdded == date && old.sha256.isNotBlank()) {
-            return old.copy(scanToken = token, displayName = name, mimeType = mime, durationMs = duration)
+    private fun collectFiles(
+        context: Context,
+        onProgress: (fraction: Float, completedFiles: Int, totalFiles: Int, stage: String) -> Unit
+    ): List<File> {
+        val roots = try {
+            val manager = context.getSystemService(StorageManager::class.java)
+            manager.storageVolumes.mapNotNull { it.directory?.takeIf { directory -> directory.isDirectory } }
+                .ifEmpty { listOf(Environment.getExternalStorageDirectory()) }
+        } catch (_: Exception) {
+            listOf(Environment.getExternalStorageDirectory())
+        }.distinctBy { runCatching { it.canonicalPath }.getOrDefault(it.absolutePath) }
+
+        val stack = ArrayDeque<Pair<File, File>>()
+        roots.forEach { stack.addLast(it to it) }
+        val seenDirectories = HashSet<String>()
+        val seenFiles = HashSet<String>()
+        val files = ArrayList<File>()
+        var visitedDirectories = 0
+        var lastUpdate = SystemClock.elapsedRealtime()
+
+        while (stack.isNotEmpty()) {
+            val (root, current) = stack.removeLast()
+            try {
+                if (current.isDirectory) {
+                    val path = current.canonicalPath
+                    if (!seenDirectories.add(path) || isProtectedAppDirectory(root, current)) continue
+                    visitedDirectories++
+                    current.listFiles()?.forEach { child -> stack.addLast(root to child) }
+                } else if (current.isFile && current.canRead()) {
+                    val path = runCatching { current.canonicalPath }.getOrDefault(current.absolutePath)
+                    if (seenFiles.add(path)) files += current
+                }
+            } catch (_: SecurityException) {
+                // Alcune directory sono deliberatamente non accessibili su Android.
+            } catch (_: Exception) {
+                // Un singolo file rimosso o non leggibile non deve fermare la scansione.
+            }
+            val now = SystemClock.elapsedRealtime()
+            if (visitedDirectories % 128 == 0 || now - lastUpdate >= 500L) {
+                onProgress(0f, files.size, 0, "Elenco file accessibili: ${files.size} trovati")
+                lastUpdate = now
+            }
         }
-        val sha = sha256(context, uri)
-        val pHash = if (kind == "image") perceptualHash(context, uri) else null
-        return MediaFile(uri.toString(), name, kind, mime, size, date, duration, sha, pHash, if (kind == "audio") normalize(title) else "", old?.keepForNow, token)
+        files.sortBy { it.absolutePath.lowercase(Locale.ROOT) }
+        onProgress(0f, 0, files.size, "Inizio analisi dei file")
+        return files
     }
 
-    private fun sha256(context: Context, uri: Uri): String = try {
+    private fun isProtectedAppDirectory(root: File, directory: File): Boolean {
+        val relative = runCatching {
+            directory.canonicalPath.removePrefix(root.canonicalPath).trimStart(File.separatorChar)
+        }.getOrDefault("")
+        val parts = relative.split(File.separatorChar)
+        return parts.size >= 2 && parts[0].equals("Android", ignoreCase = true) &&
+            (parts[1].equals("data", ignoreCase = true) || parts[1].equals("obb", ignoreCase = true))
+    }
+
+    private fun kindFor(mime: String, extension: String): String = when {
+        mime.startsWith("image/") -> "image"
+        mime.startsWith("audio/") -> "audio"
+        extension in DOCUMENT_EXTENSIONS -> "document"
+        else -> "file"
+    }
+
+    private fun sha256(file: File, onBytesRead: (Long) -> Unit): String = try {
         val digest = MessageDigest.getInstance("SHA-256")
-        context.contentResolver.openInputStream(uri)?.use { input ->
-            val buffer = ByteArray(64 * 1024)
+        var count = 0L
+        file.inputStream().buffered().use { input ->
+            val buffer = ByteArray(128 * 1024)
             while (true) {
                 val read = input.read(buffer)
                 if (read < 0) break
                 digest.update(buffer, 0, read)
+                count += read
+                onBytesRead(count)
             }
         }
         digest.digest().joinToString("") { "%02x".format(it) }
-    } catch (_: Exception) { "" }
+    } catch (_: Exception) {
+        ""
+    }
+
+    private fun audioInfo(file: File): Pair<Long, String> {
+        val retriever = MediaMetadataRetriever()
+        return try {
+            retriever.setDataSource(file.absolutePath)
+            val duration = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+            val title = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_TITLE)
+                ?.takeIf { it.isNotBlank() } ?: file.nameWithoutExtension
+            duration to normalize(title)
+        } catch (_: Exception) {
+            0L to normalize(file.nameWithoutExtension)
+        } finally {
+            runCatching { retriever.release() }
+        }
+    }
 
     private fun perceptualHash(context: Context, uri: Uri): Long? {
         return try {
@@ -88,14 +201,18 @@ object MediaScanner {
         if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
         var sample = 1
         while (bounds.outWidth / sample > 512 || bounds.outHeight / sample > 512) sample *= 2
-        val options = BitmapFactory.Options().apply { inSampleSize = sample; inPreferredConfig = Bitmap.Config.RGB_565 }
+        val options = BitmapFactory.Options().apply {
+            inSampleSize = sample
+            inPreferredConfig = Bitmap.Config.RGB_565
+        }
         val source = context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, options) } ?: return null
         val bitmap = Bitmap.createScaledBitmap(source, 32, 32, true)
         if (bitmap !== source) source.recycle()
         val values = DoubleArray(1024)
         for (y in 0 until 32) for (x in 0 until 32) {
             val pixel = bitmap.getPixel(x, y)
-            values[y * 32 + x] = 0.299 * ((pixel shr 16) and 255) + 0.587 * ((pixel shr 8) and 255) + 0.114 * (pixel and 255)
+            values[y * 32 + x] = 0.299 * ((pixel shr 16) and 255) +
+                0.587 * ((pixel shr 8) and 255) + 0.114 * (pixel and 255)
         }
         bitmap.recycle()
         val cosine = Array(8) { u -> DoubleArray(32) { x -> cos((2 * x + 1) * u * Math.PI / 64.0) } }
@@ -109,15 +226,21 @@ object MediaScanner {
         var result = 0L
         for (index in 1 until 64) if (low[index] > median) result = result or (1L shl (index - 1))
         result
-        } catch (_: Exception) { null }
+        } catch (_: Exception) {
+            null
+        }
     }
 
     fun normalize(value: String): String {
-        val lower = value.lowercase(Locale.ROOT)
-        return lower.substringBeforeLast('.', lower).replace(Regex("\\s*\\(\\d+\\)$"), "").replace(Regex("[^\\p{L}\\p{N}]"), "")
+        val name = value.substringAfterLast('/').substringAfterLast('\\').substringBeforeLast('.', value)
+        return name.lowercase(Locale.ROOT)
+            .replace(Regex("\\s*\\(\\d+\\)$"), "")
+            .replace(Regex("(?i)(?:[\\s._-]*(?:copy|copie|copia|duplicate|duplicato|dup)(?:[\\s._-]*\\d+)?)$"), "")
+            .replace(Regex("[^\\p{L}\\p{N}]"), "")
     }
 
-    private fun granted(context: Context, permission: String): Boolean = try {
-        ContextCompat.checkSelfPermission(context, permission) == PackageManager.PERMISSION_GRANTED
-    } catch (_: Exception) { false }
+    private val DOCUMENT_EXTENSIONS = setOf(
+        "pdf", "doc", "docx", "odt", "rtf", "txt", "md", "csv", "xls", "xlsx", "ods",
+        "ppt", "pptx", "odp", "epub", "mobi", "pages", "numbers", "key", "xml", "json"
+    )
 }
