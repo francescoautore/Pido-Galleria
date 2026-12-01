@@ -40,8 +40,10 @@ class ScanWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
         private const val MANUAL_NAME = "pido-manual-scan"
 
         fun scanNow(context: Context) {
+            context.getSharedPreferences("scan", Context.MODE_PRIVATE)
+                .edit().putBoolean("running", true).remove("last_error").apply()
             val request = OneTimeWorkRequestBuilder<ScanWorker>().build()
-            WorkManager.getInstance(context).enqueueUniqueWork(MANUAL_NAME, ExistingWorkPolicy.KEEP, request)
+            WorkManager.getInstance(context).enqueueUniqueWork(MANUAL_NAME, ExistingWorkPolicy.REPLACE, request)
         }
 
         fun setBackgroundEnabled(context: Context, enabled: Boolean) {

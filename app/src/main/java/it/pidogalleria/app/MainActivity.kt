@@ -108,7 +108,12 @@ class MainActivity : ComponentActivity() {
                 while (true) {
                     scanning = prefs.getBoolean("running", false)
                     val time = prefs.getLong("last_scan", 0L)
-                    lastScanText = if (time > 0L) "Ultima scansione: ${java.text.SimpleDateFormat("dd/MM, HH:mm", Locale.ITALY).format(java.util.Date(time))}" else "Nessuna scansione ancora"
+                    val error = prefs.getString("last_error", null)
+                    lastScanText = when {
+                        error != null -> "Errore scansione: $error"
+                        time > 0L -> "Ultima scansione: ${java.text.SimpleDateFormat("dd/MM, HH:mm", Locale.ITALY).format(java.util.Date(time))} · ${prefs.getInt("last_count", 0)} file"
+                        else -> "Nessuna scansione ancora"
+                    }
                     delay(1200)
                 }
             }
@@ -117,6 +122,7 @@ class MainActivity : ComponentActivity() {
                 if (grants.values.any { it }) {
                     ScanWorker.scanNow(this)
                     scanning = true
+                    Toast.makeText(this, "Scansione avviata", Toast.LENGTH_SHORT).show()
                     if (backgroundEnabled) ScanWorker.setBackgroundEnabled(this, true)
                 } else {
                     backgroundEnabled = false
@@ -145,7 +151,7 @@ class MainActivity : ComponentActivity() {
                     lastScanText = lastScanText,
                     backgroundEnabled = backgroundEnabled,
                     hasAccess = hasMediaAccess,
-                    onScan = { if (hasMediaPermissions()) { ScanWorker.scanNow(this); scanning = true } else askMediaAccess() },
+                    onScan = { if (hasMediaPermissions()) { ScanWorker.scanNow(this); scanning = true; Toast.makeText(this, "Scansione avviata", Toast.LENGTH_SHORT).show() } else askMediaAccess() },
                     onRequestAccess = askMediaAccess,
                     onBackgroundChange = { enabled ->
                         if (enabled && !hasMediaPermissions()) askMediaAccess()
