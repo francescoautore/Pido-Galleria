@@ -38,6 +38,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -94,6 +95,7 @@ private val Sage = Color(0xFF386B55)
 private val Paper = Color(0xFFF4F2EB)
 private val Ink = Color(0xFF20251F)
 private val Muted = Color(0xFF6D746D)
+internal val DeleteRed = Color(0xFFC62828)
 
 class MainActivity : ComponentActivity() {
     private lateinit var db: AppDatabase
@@ -238,7 +240,7 @@ class MainActivity : ComponentActivity() {
                 AlertDialog(
                     onDismissRequest = { showDeleteConfirm = false },
                     title = { Text("Conferma eliminazione") },
-                    text = { Text("$pendingScope: ${pendingItems.size} file spuntati per l’eliminazione. Il resto non viene toccato e i file contrassegnati Mantieni sono esclusi. Verranno eliminati solo dopo questa conferma.") },
+                    text = { Text("$pendingScope: ${pendingItems.size} file spuntati per l’eliminazione. Il resto non viene toccato e i file senza spunta rossa sono esclusi. Verranno eliminati solo dopo questa conferma.") },
                     confirmButton = {
                         TextButton(onClick = {
                             showDeleteConfirm = false
@@ -830,8 +832,13 @@ private fun FileRow(
                     if (group.kind == "audio") TextButton(onClick = { onPlay(file) }, contentPadding = PaddingValues(0.dp)) { Text("Ascolta") }
                 }
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Checkbox(checked = keep, onCheckedChange = { onKeepChange(file, it) })
-                    Text("Mantieni", style = MaterialTheme.typography.labelSmall, color = Muted)
+                    // Spunta rossa = file da eliminare.
+                    Checkbox(
+                        checked = !keep,
+                        onCheckedChange = { toDelete -> onKeepChange(file, !toDelete) },
+                        colors = CheckboxDefaults.colors(checkedColor = DeleteRed, uncheckedColor = DeleteRed, checkmarkColor = Color.White)
+                    )
+                    Text(if (keep) "Tieni" else "Elimina", style = MaterialTheme.typography.labelSmall, color = if (keep) Muted else DeleteRed, fontWeight = if (keep) FontWeight.Normal else FontWeight.SemiBold)
                 }
             }
         }
@@ -877,7 +884,7 @@ private fun GroupFooter(hidden: Int, checkedCount: Int, onShowMore: () -> Unit, 
                 Button(
                     onClick = onDelete,
                     enabled = checkedCount > 0,
-                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFC62828), contentColor = Color.White),
+                    colors = ButtonDefaults.buttonColors(containerColor = DeleteRed, contentColor = Color.White),
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp)
                 ) {

@@ -116,13 +116,13 @@ internal fun MediaViewer(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Checkbox(
-                            checked = keep,
-                            onCheckedChange = { onKeepChange(current, it) },
-                            colors = CheckboxDefaults.colors(uncheckedColor = Color.White, checkmarkColor = Color.White)
+                            checked = !keep,
+                            onCheckedChange = { toDelete -> onKeepChange(current, !toDelete) },
+                            colors = CheckboxDefaults.colors(checkedColor = DeleteRed, uncheckedColor = Color(0xFFFF8A80), checkmarkColor = Color.White)
                         )
                         Text(
-                            if (keep) "Mantieni" else "Da eliminare (togli la spunta per mantenerla)",
-                            color = if (keep) Color.White else Color(0xFFFFB4A9),
+                            if (keep) "Da tenere (spunta per eliminarla)" else "Da eliminare (togli la spunta per tenerla)",
+                            color = if (keep) Color.White else Color(0xFFFF8A80),
                             fontWeight = FontWeight.SemiBold
                         )
                     }

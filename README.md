@@ -9,7 +9,8 @@ App Android che indicizza copie e somiglianze tra foto, audio, documenti e altri
 - Copie identiche di qualsiasi tipo tramite SHA-256; foto visivamente simili tramite hash percettivo.
 - Audio probabilmente simili tramite titolo, durata e nome. La somiglianza audio è euristica e non equivale a riconoscimento musicale.
 - Documenti e altri file duplicati o con nome molto simile. Il confronto dei nomi è limitato ai file della stessa cartella e serve solo a suggerire elementi da rivedere.
-- I gruppi basati soltanto su nomi simili partono con **Mantieni** selezionato per tutti gli elementi, per evitare di preselezionare l’eliminazione di documenti diversi.
+- La **spunta rossa** indica i file da eliminare. I gruppi basati soltanto su nomi simili partono senza spunte, per evitare di preselezionare l’eliminazione di documenti diversi.
+- Tra un gruppo e l’altro c’è più spazio e ogni gruppo ha il pulsante rosso **“Conferma eliminazione dei file spuntati”**, che elimina solo i file spuntati di quel gruppo.
 - Scansione manuale e pianificata ogni 12 ore, quando le condizioni del sistema lo consentono; le scansioni lunghe mostrano una notifica Android.
 - La cancellazione avviene solo dopo una conferma esplicita nell’app. È possibile contrassegnare singoli elementi da mantenere.
 - I risultati sono divisi in **scaglioni da 30 gruppi**: ogni scaglione ha il proprio pulsante di eliminazione, così non serve cancellare tutto in una volta.
@@ -19,7 +20,7 @@ App Android che indicizza copie e somiglianze tra foto, audio, documenti e altri
 - **Foto e video non visibili in galleria** (cartelle nascoste o con `.nomedia`, escluse miniature, cache, cestino e immagini sotto 30 KB) si possono rivedere e spostare nell’album **“Foto e video salvati”** (cartella Immagini).
 - Accanto a ogni file compare la **fonte**: WhatsApp, Telegram, un social (TikTok, Instagram, …), Fotocamera, Screenshot, Download, Galleria, Fuori galleria oppure Altro con il nome della cartella. È dedotta dal percorso del file.
 - Il confronto per nomi simili vale solo per documenti, audio e altri file: per foto e video conta il contenuto visivo.
-- Toccando una foto o un video si apre il **visore a schermo intero**: zoom con due dita o doppio tocco, scorrimento tra gli elementi del gruppo, riproduzione dei video e scelta Mantieni/Elimina direttamente dal visore.
+- Toccando una foto o un video si apre il **visore a schermo intero**: zoom con due dita o doppio tocco, scorrimento tra gli elementi del gruppo, riproduzione dei video e spunta rossa di eliminazione direttamente dal visore.
 
 ## Accesso ai file
 
