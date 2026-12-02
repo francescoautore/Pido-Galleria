@@ -922,7 +922,11 @@ private fun buildGroups(media: List<MediaFile>): GroupsResult {
     val socialUris = media.filter { GalleryHelper.socialSource(it) != null }.mapTo(HashSet()) { it.uri }
     val result = mutableListOf<MediaGroup>()
     val used = mutableSetOf<String>()
-    media.filter { it.sha256.isNotBlank() && it.sizeBytes > 0 }.groupBy { it.sha256 }.values.filter { it.size > 1 }.forEach { matches ->
+    // Gli screenshot hanno una categoria a parte che li contiene tutti, doppioni o no:
+    // niente "copie identiche" né "foto simili" (le schermate della stessa app si somigliano tutte).
+    val screenshots = media.filter { it.kind == "image" && isScreenshot(it) }
+    val screenshotUris = screenshots.mapTo(HashSet()) { it.uri }
+    media.filter { it.sha256.isNotBlank() && it.sizeBytes > 0 && it.uri !in screenshotUris }.groupBy { it.sha256 }.values.filter { it.size > 1 }.forEach { matches ->
         val kind = matches.map { it.kind }.distinct().singleOrNull() ?: "file"
         // Ordine cronologico: la copia più recente in alto.
         val chronological = matches.sortedWith(compareByDescending<MediaFile> { it.dateAdded }.thenBy { it.displayName.lowercase(Locale.ROOT) })
@@ -930,10 +934,6 @@ private fun buildGroups(media: List<MediaFile>): GroupsResult {
         used += matches.map { it.uri }
     }
 
-    // Gli screenshot hanno una categoria a parte: niente confronto "foto simili" (le schermate
-    // della stessa app si somigliano tutte).
-    val screenshots = media.filter { it.kind == "image" && isScreenshot(it) }
-    val screenshotUris = screenshots.mapTo(HashSet()) { it.uri }
     val remainingImages = media.filter { it.kind == "image" && it.uri !in used && it.uri !in screenshotUris }
     val imageTree = PerceptualHashTree()
     remainingImages.forEach { item -> item.perceptualHash?.let { imageTree.add(it, item) } }
@@ -996,7 +996,7 @@ private fun buildGroups(media: List<MediaFile>): GroupsResult {
         }
     }
 
-    // Screenshot non già tra le copie identiche: dal più recente, a gruppi di 30.
+    // Tutti gli screenshot, dal più recente, a gruppi di 30.
     val remainingScreenshots = screenshots.filter { it.uri !in used }.sortedByDescending { it.dateAdded }
     val editedScreenshots = findEditedScreenshots(screenshots)
     remainingScreenshots.chunked(SCREENSHOTS_PER_GROUP).forEachIndexed { index, chunk ->
