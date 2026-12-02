@@ -35,6 +35,41 @@ object GalleryHelper {
         }
     }
 
+    enum class SourceKind { MESSAGING, SOCIAL, CAMERA, GALLERY, DOWNLOAD, OTHER }
+    data class Source(val label: String, val kind: SourceKind)
+
+    /**
+     * Provenienza del file, dedotta dal percorso: app di messaggistica, social, fotocamera,
+     * screenshot, download, galleria (foto e video visibili nella galleria) o altra cartella.
+     */
+    fun sourceOf(file: MediaFile, inGallery: Boolean): Source {
+        val path = (Uri.parse(file.uri).path ?: file.uri).lowercase(Locale.ROOT)
+        val segments = path.split('/')
+        fun has(vararg keys: String) = keys.any { it in path }
+        val social = socialSource(file)
+        return when {
+            has("whatsapp") -> Source("WhatsApp", SourceKind.MESSAGING)
+            has("telegram") -> Source("Telegram", SourceKind.MESSAGING)
+            has("signal") && has("/signal") -> Source("Signal", SourceKind.MESSAGING)
+            has("messenger") -> Source("Messenger", SourceKind.MESSAGING)
+            social != null -> Source(social, SourceKind.SOCIAL)
+            has("instagram") -> Source("Instagram", SourceKind.SOCIAL)
+            has("facebook") -> Source("Facebook", SourceKind.SOCIAL)
+            has("snapchat") -> Source("Snapchat", SourceKind.SOCIAL)
+            has("tiktok") -> Source("TikTok", SourceKind.SOCIAL)
+            has("twitter") -> Source("X / Twitter", SourceKind.SOCIAL)
+            "screenshots" in segments || "screenrecorder" in segments || "screen recordings" in segments -> Source("Screenshot", SourceKind.CAMERA)
+            segments.contains("dcim") && (segments.contains("camera") || segments.contains("100andro") || segments.contains("100media")) -> Source("Fotocamera", SourceKind.CAMERA)
+            "download" in segments || "downloads" in segments -> Source("Download", SourceKind.DOWNLOAD)
+            (file.kind == "image" || file.kind == "video") && inGallery -> Source("Galleria", SourceKind.GALLERY)
+            (file.kind == "image" || file.kind == "video") -> Source("Fuori galleria", SourceKind.OTHER)
+            else -> {
+                val folder = path.substringBeforeLast('/').substringAfterLast('/').ifBlank { "memoria" }
+                Source("Altro · $folder", SourceKind.OTHER)
+            }
+        }
+    }
+
     /**
      * Foto e video che la galleria non mostra: non sono nel MediaStore perché stanno in cartelle
      * nascoste o con file .nomedia. Esclude miniature, cache, cestino e immagini minuscole

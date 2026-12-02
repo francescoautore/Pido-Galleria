@@ -472,6 +472,8 @@ private fun PidoScreen(
     }
     val allGroups = groupsResult?.groups
     val socialUris = groupsResult?.socialUris.orEmpty()
+    val hiddenUris = remember(hiddenMedia) { hiddenMedia.mapTo(HashSet()) { it.uri } }
+    fun sourceOf(file: MediaFile) = GalleryHelper.sourceOf(file, inGallery = file.uri !in hiddenUris)
     val groups = remember(allGroups, filter) {
         allGroups?.filter { group ->
             when (filter) {
@@ -679,6 +681,7 @@ private fun PidoScreen(
                             keep = isKept(group, file),
                             suggested = group.type != GroupType.SIMILAR_NAME && group.type != GroupType.SOCIAL_VIDEOS && group.files.size > 1 && file.uri == keepers[group.id],
                             social = file.uri in socialUris,
+                            source = sourceOf(file),
                             details = fileDetails(file, photoStats[file.uri]?.takeIf { it.matches(file) }),
                             onKeepChange = onKeepChange,
                             onPlay = onPlay,
@@ -713,7 +716,7 @@ private fun PidoScreen(
             startIndex = previewable.indexOfFirst { it.uri == startFile?.uri }.coerceAtLeast(0),
             isKept = { isKept(group, it) },
             isSuggested = { group.type != GroupType.SIMILAR_NAME && group.type != GroupType.SOCIAL_VIDEOS && it.uri == keepers[group.id] },
-            details = { fileDetails(it, photoStats[it.uri]?.takeIf { s -> s.matches(it) }) },
+            details = { "Fonte: ${sourceOf(it).label} · ${fileDetails(it, photoStats[it.uri]?.takeIf { s -> s.matches(it) })}" },
             onKeepChange = onKeepChange,
             onDismiss = { viewer = null }
         )
@@ -724,7 +727,7 @@ private fun PidoScreen(
             startIndex = start,
             isKept = { true },
             isSuggested = { false },
-            details = { file -> "${fileDetails(file, null)} · cartella ${Uri.parse(file.uri).path?.substringBeforeLast('/')?.substringAfterLast('/') ?: ""}" },
+            details = { file -> "Fonte: ${sourceOf(file).label} · ${fileDetails(file, null)} · cartella ${Uri.parse(file.uri).path?.substringBeforeLast('/')?.substringAfterLast('/') ?: ""}" },
             onKeepChange = { _, _ -> },
             onDismiss = { hiddenViewer = null },
             showKeep = false
@@ -781,7 +784,7 @@ private fun GroupHeader(group: MediaGroup) {
 
 @Composable
 private fun FileRow(
-    group: MediaGroup, file: MediaFile, keep: Boolean, suggested: Boolean, social: Boolean, details: String,
+    group: MediaGroup, file: MediaFile, keep: Boolean, suggested: Boolean, social: Boolean, source: GalleryHelper.Source, details: String,
     onKeepChange: (MediaFile, Boolean) -> Unit, onPlay: (MediaFile) -> Unit, onOpen: () -> Unit
 ) {
     val previewable = file.isPreviewable()
@@ -808,7 +811,10 @@ private fun FileRow(
                     }
                 }
                 Column(Modifier.weight(1f).padding(horizontal = 10.dp)) {
-                    Text(file.displayName, maxLines = 2, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.Medium)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(file.displayName, maxLines = 2, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f, fill = false))
+                        SourceBadge(source, Modifier.padding(start = 6.dp))
+                    }
                     Text(details, color = Muted, style = MaterialTheme.typography.bodySmall)
                     if (suggested) Text("Consigliata da tenere", color = Sage, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold)
                     if (social) Text("Video scaricato da social", color = Color(0xFFB3261E), style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold)
@@ -825,6 +831,30 @@ private fun FileRow(
                 }
             }
         }
+    }
+}
+
+/** Etichetta colorata con la provenienza del file. */
+@Composable
+private fun SourceBadge(source: GalleryHelper.Source, modifier: Modifier = Modifier) {
+    val (background, foreground) = when (source.kind) {
+        GalleryHelper.SourceKind.MESSAGING -> Color(0xFFDDF3E4) to Color(0xFF1B6B3A)
+        GalleryHelper.SourceKind.SOCIAL -> Color(0xFFFCE1E4) to Color(0xFFA3172E)
+        GalleryHelper.SourceKind.CAMERA -> Color(0xFFE1ECFA) to Color(0xFF1F4E8C)
+        GalleryHelper.SourceKind.GALLERY -> Color(0xFFE8EEE8) to Sage
+        GalleryHelper.SourceKind.DOWNLOAD -> Color(0xFFFFF0D6) to Color(0xFF8A5A00)
+        GalleryHelper.SourceKind.OTHER -> Color(0xFFEDEDE8) to Muted
+    }
+    Surface(color = background, shape = RoundedCornerShape(6.dp), modifier = modifier) {
+        Text(
+            source.label,
+            color = foreground,
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+        )
     }
 }
 
