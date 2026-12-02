@@ -34,6 +34,7 @@ import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
@@ -159,7 +160,7 @@ class MainActivity : ComponentActivity() {
                 }
             }
             var showMoveConfirm by remember { mutableStateOf(false) }
-            var pendingBatch by remember { mutableStateOf(0) }
+            var pendingScope by remember { mutableStateOf("") }
             var backgroundEnabled by remember { mutableStateOf(prefs.getBoolean("background_enabled", false)) }
             var showDeleteConfirm by remember { mutableStateOf(false) }
             var pendingItems by remember { mutableStateOf(emptyList<MediaFile>()) }
@@ -230,14 +231,14 @@ class MainActivity : ComponentActivity() {
                     },
                     onKeepChange = { file, keep -> lifecycleScope.launch { db.mediaDao().setKeep(file.uri, keep) } },
                     onPlay = { file -> playAudio(Uri.parse(file.uri)) },
-                    onDeleteClick = { selected, batchNumber -> pendingItems = selected; pendingBatch = batchNumber; showDeleteConfirm = true }
+                    onDeleteClick = { selected, scope -> pendingItems = selected; pendingScope = scope; showDeleteConfirm = true }
                 )
             }
             if (showDeleteConfirm) {
                 AlertDialog(
                     onDismissRequest = { showDeleteConfirm = false },
                     title = { Text("Conferma eliminazione") },
-                    text = { Text("Scaglione $pendingBatch: ${pendingItems.size} file spuntati per l’eliminazione. Gli altri scaglioni non vengono toccati e i file contrassegnati Mantieni sono esclusi. Verranno eliminati solo dopo questa conferma.") },
+                    text = { Text("$pendingScope: ${pendingItems.size} file spuntati per l’eliminazione. Il resto non viene toccato e i file contrassegnati Mantieni sono esclusi. Verranno eliminati solo dopo questa conferma.") },
                     confirmButton = {
                         TextButton(onClick = {
                             showDeleteConfirm = false
@@ -461,7 +462,7 @@ private fun PidoScreen(
     progressFraction: Float, progressCurrent: Int, progressTotal: Int, progressStage: String,
     hasAccess: Boolean, onScan: () -> Unit, onRequestAccess: () -> Unit,
     onBackgroundChange: (Boolean) -> Unit, onKeepChange: (MediaFile, Boolean) -> Unit,
-    onPlay: (MediaFile) -> Unit, onDeleteClick: (List<MediaFile>, Int) -> Unit
+    onPlay: (MediaFile) -> Unit, onDeleteClick: (List<MediaFile>, String) -> Unit
 ) {
     var filter by rememberSaveable { mutableStateOf(MediaFilter.ALL) }
     var batchIndex by rememberSaveable { mutableStateOf(0) }
@@ -530,7 +531,7 @@ private fun PidoScreen(
     Scaffold(containerColor = Paper, bottomBar = {
         Surface(color = Color.White, shadowElevation = 12.dp) {
             Button(
-                onClick = { onDeleteClick(batchCandidates, currentBatchIndex + 1) },
+                onClick = { onDeleteClick(batchCandidates, if (batches.size > 1) "Scaglione ${currentBatchIndex + 1}" else "Tutti i gruppi") },
                 enabled = batchCandidates.isNotEmpty(),
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp).height(54.dp),
                 shape = RoundedCornerShape(16.dp)
@@ -689,9 +690,12 @@ private fun PidoScreen(
                         )
                     }
                     item(key = "e-${group.id}", contentType = "group-footer") {
+                        val checked = group.files.filterNot { isKept(group, it) }
                         GroupFooter(
                             hidden = group.files.size - shown,
-                            onShowMore = { visibleCounts = visibleCounts + (group.id to shown + MORE_FILES_STEP) }
+                            checkedCount = checked.size,
+                            onShowMore = { visibleCounts = visibleCounts + (group.id to shown + MORE_FILES_STEP) },
+                            onDelete = { onDeleteClick(checked, "Gruppo “${group.label}”") }
                         )
                     }
                 }
@@ -859,21 +863,34 @@ private fun SourceBadge(source: GalleryHelper.Source, modifier: Modifier = Modif
 }
 
 @Composable
-private fun GroupFooter(hidden: Int, onShowMore: () -> Unit) {
+private fun GroupFooter(hidden: Int, checkedCount: Int, onShowMore: () -> Unit, onDelete: () -> Unit) {
     Column {
         Surface(color = Color.White, shape = RoundedCornerShape(bottomStart = 20.dp, bottomEnd = 20.dp), modifier = Modifier.fillMaxWidth()) {
-            if (hidden > 0) {
-                Column(Modifier.padding(horizontal = 14.dp)) {
-                    HorizontalDivider(color = Color(0xFFEDEDE8))
-                    OutlinedButton(onClick = onShowMore, modifier = Modifier.fillMaxWidth().padding(vertical = 10.dp)) {
+            Column(Modifier.padding(horizontal = 14.dp)) {
+                HorizontalDivider(color = Color(0xFFEDEDE8))
+                if (hidden > 0) {
+                    OutlinedButton(onClick = onShowMore, modifier = Modifier.fillMaxWidth().padding(top = 10.dp)) {
                         Text("Mostra altri ${minOf(hidden, MORE_FILES_STEP)} (ne restano $hidden)")
                     }
                 }
-            } else {
-                Spacer(Modifier.height(8.dp))
+                // Elimina solo i file spuntati di questo gruppo (anche quelli non ancora mostrati).
+                Button(
+                    onClick = onDelete,
+                    enabled = checkedCount > 0,
+                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFC62828), contentColor = Color.White),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp)
+                ) {
+                    Icon(Icons.Default.DeleteOutline, contentDescription = null)
+                    Text(
+                        if (checkedCount > 0) "  Conferma eliminazione dei file spuntati ($checkedCount)" else "  Nessun file spuntato",
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
             }
         }
-        Spacer(Modifier.height(12.dp))
+        // Spazio ampio tra un gruppo di doppioni e il successivo.
+        Spacer(Modifier.height(28.dp))
     }
 }
 
