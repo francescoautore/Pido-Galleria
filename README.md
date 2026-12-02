@@ -6,7 +6,7 @@ App Android che indicizza copie e somiglianze tra foto, audio, documenti e altri
 
 - Scansione locale dello spazio condiviso accessibile, inclusi archivi interni e volumi rimovibili disponibili; file e impronte non vengono caricati su server.
 - Barra di avanzamento con percentuale e contatore dei file esaminati. Il denominatore è il numero di file accessibili rilevati; durante la preparazione dell’elenco la barra è indeterminata.
-- Copie identiche di qualsiasi tipo tramite SHA-256; foto visivamente simili tramite hash percettivo.
+- Copie identiche di qualsiasi tipo (foto, video, audio, documenti, HTML, archivi, APK…) tramite SHA-256, in **ordine cronologico con la più recente in alto**; accanto a ogni file compare la data di modifica. Foto visivamente simili tramite hash percettivo.
 - Audio probabilmente simili tramite titolo, durata e nome. La somiglianza audio è euristica e non equivale a riconoscimento musicale.
 - Documenti e altri file duplicati o con nome molto simile. Il confronto dei nomi è limitato ai file della stessa cartella e serve solo a suggerire elementi da rivedere.
 - La **spunta rossa** indica i file da eliminare. I gruppi basati soltanto su nomi simili partono senza spunte, per evitare di preselezionare l’eliminazione di documenti diversi.

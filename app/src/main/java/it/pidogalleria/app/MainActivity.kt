@@ -443,6 +443,7 @@ private fun fileDetails(file: MediaFile, stats: PhotoStats?): String = buildStri
     if (stats != null && stats.width > 0) append("${stats.width}×${stats.height} · ")
     else if ((file.videoWidth ?: 0) > 0) append("${file.videoWidth}×${file.videoHeight} · ")
     append(formatSize(file.sizeBytes))
+    if (file.dateAdded > 0) append(" · ${formatDate(file.dateAdded)}")
     if (file.durationMs > 0) append(" · ${formatDuration(file.durationMs)}")
     if (stats != null && stats.facesAnalyzed) {
         append(" · ")
@@ -907,7 +908,9 @@ private fun buildGroups(media: List<MediaFile>): GroupsResult {
     val used = mutableSetOf<String>()
     media.filter { it.sha256.isNotBlank() && it.sizeBytes > 0 }.groupBy { it.sha256 }.values.filter { it.size > 1 }.forEach { matches ->
         val kind = matches.map { it.kind }.distinct().singleOrNull() ?: "file"
-        result += MediaGroup("exact-${matches.first().sha256}", kind, "Copie identiche", matches, GroupType.EXACT)
+        // Ordine cronologico: la copia più recente in alto.
+        val chronological = matches.sortedWith(compareByDescending<MediaFile> { it.dateAdded }.thenBy { it.displayName.lowercase(Locale.ROOT) })
+        result += MediaGroup("exact-${matches.first().sha256}", kind, "Copie identiche", chronological, GroupType.EXACT)
         used += matches.map { it.uri }
     }
 
@@ -1134,6 +1137,9 @@ private class PerceptualHashTree {
 
     fun groups(): List<MutableList<MediaFile>> = clusters
 }
+
+private fun formatDate(millis: Long): String =
+    java.text.SimpleDateFormat("dd/MM/yyyy HH:mm", Locale.ITALY).format(java.util.Date(millis))
 
 private fun formatDuration(ms: Long): String {
     val totalSeconds = ms / 1000
