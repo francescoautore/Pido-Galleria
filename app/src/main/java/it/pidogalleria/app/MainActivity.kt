@@ -394,7 +394,7 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-private enum class GroupType { EXACT, SIMILAR_PHOTO, SIMILAR_VIDEO, SIMILAR_AUDIO, SIMILAR_NAME, SOCIAL_VIDEOS }
+private enum class GroupType { EXACT, SIMILAR_PHOTO, SIMILAR_VIDEO, SIMILAR_AUDIO, SIMILAR_NAME, SOCIAL_VIDEOS, SCREENSHOTS }
 
 private data class MediaGroup(
     val id: String,
@@ -407,12 +407,19 @@ private data class MediaGroup(
     val largestUri: String? = files.maxByOrNull { it.sizeBytes }?.uri
     val totalBytes: Long = files.sumOf { it.sizeBytes }
 }
-private enum class MediaFilter { ALL, PHOTOS, VIDEOS, AUDIO, DOCUMENTS, OTHER }
+private enum class MediaFilter { ALL, PHOTOS, SCREENSHOTS, VIDEOS, AUDIO, DOCUMENTS, OTHER }
 
-private data class GroupsResult(val groups: List<MediaGroup>, val socialUris: Set<String>)
+private data class GroupsResult(
+    val groups: List<MediaGroup>,
+    val socialUris: Set<String>,
+    /** Screenshot modificati (frecce, scritte, ritagli): non vengono spuntati. */
+    val editedScreenshots: Set<String> = emptySet()
+)
+
+private const val SCREENSHOTS_PER_GROUP = 30
 
 private const val GROUPS_PER_BATCH = 30
-private const val INITIAL_FILES_PER_GROUP = 20
+private const val INITIAL_FILES_PER_GROUP = 30
 private const val MORE_FILES_STEP = 100
 
 /**
@@ -425,7 +432,7 @@ private fun pickKeeper(group: MediaGroup, stats: Map<String, PhotoStats>, social
     fun statsOf(file: MediaFile) = stats[file.uri]?.takeIf { it.matches(file) }
     val notSocial = compareBy<MediaFile> { if (it.uri in socialUris) 0 else 1 }
     val comparator = when (group.type) {
-        GroupType.SOCIAL_VIDEOS -> return null
+        GroupType.SOCIAL_VIDEOS, GroupType.SCREENSHOTS -> return null
         GroupType.SIMILAR_PHOTO -> compareBy<MediaFile>(
             { statsOf(it)?.takeIf { s -> s.facesAnalyzed }?.lookingFaces ?: -1 },
             { statsOf(it)?.takeIf { s -> s.facesAnalyzed }?.engagedFaces ?: -1 },
@@ -476,13 +483,15 @@ private fun PidoScreen(
     }
     val allGroups = groupsResult?.groups
     val socialUris = groupsResult?.socialUris.orEmpty()
+    val editedScreenshots = groupsResult?.editedScreenshots.orEmpty()
     val hiddenUris = remember(hiddenMedia) { hiddenMedia.mapTo(HashSet()) { it.uri } }
     fun sourceOf(file: MediaFile) = GalleryHelper.sourceOf(file, inGallery = file.uri !in hiddenUris)
     val groups = remember(allGroups, filter) {
         allGroups?.filter { group ->
             when (filter) {
                 MediaFilter.ALL -> true
-                MediaFilter.PHOTOS -> group.kind == "image"
+                MediaFilter.PHOTOS -> group.kind == "image" && group.type != GroupType.SCREENSHOTS
+                MediaFilter.SCREENSHOTS -> group.type == GroupType.SCREENSHOTS
                 MediaFilter.VIDEOS -> group.kind == "video"
                 MediaFilter.AUDIO -> group.kind == "audio"
                 MediaFilter.DOCUMENTS -> group.kind == "document"
@@ -490,7 +499,9 @@ private fun PidoScreen(
             }
         }
     }
-    val batches = remember(groups) { groups.orEmpty().chunked(GROUPS_PER_BATCH) }
+    // Negli screenshot ogni scaglione è un gruppo di 30 screenshot; altrove 30 gruppi.
+    val batchSize = if (filter == MediaFilter.SCREENSHOTS) 1 else GROUPS_PER_BATCH
+    val batches = remember(groups, batchSize) { groups.orEmpty().chunked(batchSize) }
     val currentBatchIndex = batchIndex.coerceIn(0, (batches.size - 1).coerceAtLeast(0))
     val batch = batches.getOrNull(currentBatchIndex).orEmpty()
     val keepers = remember(groups, photoStats, socialUris) {
@@ -498,7 +509,10 @@ private fun PidoScreen(
     }
     // Default: nei gruppi si tiene solo il migliore; i video scaricati dai social sono sempre spuntati.
     fun isKept(group: MediaGroup, file: MediaFile): Boolean =
-        keepFlags[file.uri] ?: (file.uri !in socialUris && (group.keepAllByDefault || file.uri == keepers[group.id]))
+        keepFlags[file.uri] ?: when (group.type) {
+            GroupType.SCREENSHOTS -> file.uri in editedScreenshots
+            else -> file.uri !in socialUris && (group.keepAllByDefault || file.uri == keepers[group.id])
+        }
     val batchCandidates = remember(batch, keepFlags, keepers) {
         batch.flatMap { group -> group.files.filterNot { isKept(group, it) } }
     }
@@ -602,7 +616,7 @@ private fun PidoScreen(
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth().padding(top = 8.dp).horizontalScroll(rememberScrollState())) {
                         listOf(
-                            MediaFilter.ALL to "Tutti", MediaFilter.PHOTOS to "Foto", MediaFilter.VIDEOS to "Video",
+                            MediaFilter.ALL to "Tutti", MediaFilter.PHOTOS to "Foto", MediaFilter.SCREENSHOTS to "Screenshot", MediaFilter.VIDEOS to "Video",
                             MediaFilter.AUDIO to "Audio", MediaFilter.DOCUMENTS to "Documenti", MediaFilter.OTHER to "Altri file"
                         ).forEach { (value, label) ->
                             FilterChip(selected = filter == value, onClick = { filter = value; batchIndex = 0 }, label = { Text(label) })
@@ -640,8 +654,8 @@ private fun PidoScreen(
                         BatchNavigator(
                             index = currentBatchIndex,
                             count = batches.size,
-                            firstGroup = currentBatchIndex * GROUPS_PER_BATCH + 1,
-                            lastGroup = currentBatchIndex * GROUPS_PER_BATCH + batch.size,
+                            firstGroup = currentBatchIndex * batchSize + 1,
+                            lastGroup = currentBatchIndex * batchSize + batch.size,
                             totalGroups = groups.orEmpty().size,
                             candidates = batchCandidates.size,
                             onSelect = ::goToBatch
@@ -685,6 +699,7 @@ private fun PidoScreen(
                             keep = isKept(group, file),
                             suggested = group.type != GroupType.SIMILAR_NAME && group.type != GroupType.SOCIAL_VIDEOS && group.files.size > 1 && file.uri == keepers[group.id],
                             social = file.uri in socialUris,
+                            editedScreenshot = group.type == GroupType.SCREENSHOTS && file.uri in editedScreenshots,
                             source = sourceOf(file),
                             details = fileDetails(file, photoStats[file.uri]?.takeIf { it.matches(file) }),
                             onKeepChange = onKeepChange,
@@ -791,7 +806,7 @@ private fun GroupHeader(group: MediaGroup) {
 
 @Composable
 private fun FileRow(
-    group: MediaGroup, file: MediaFile, keep: Boolean, suggested: Boolean, social: Boolean, source: GalleryHelper.Source, details: String,
+    group: MediaGroup, file: MediaFile, keep: Boolean, suggested: Boolean, social: Boolean, editedScreenshot: Boolean, source: GalleryHelper.Source, details: String,
     onKeepChange: (MediaFile, Boolean) -> Unit, onPlay: (MediaFile) -> Unit, onOpen: () -> Unit
 ) {
     val previewable = file.isPreviewable()
@@ -824,6 +839,7 @@ private fun FileRow(
                     }
                     Text(details, color = Muted, style = MaterialTheme.typography.bodySmall)
                     if (suggested) Text("Consigliata da tenere", color = Sage, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold)
+                    if (editedScreenshot) Text("Screenshot modificato · tenuto", color = Sage, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold)
                     if (social) Text("Video scaricato da social", color = Color(0xFFB3261E), style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold)
                     if (group.kind == "document" || group.kind == "file" || group.kind == "video") {
                         val folder = Uri.parse(file.uri).path?.substringBeforeLast('/')?.substringAfterLast('/') ?: ""
@@ -914,7 +930,11 @@ private fun buildGroups(media: List<MediaFile>): GroupsResult {
         used += matches.map { it.uri }
     }
 
-    val remainingImages = media.filter { it.kind == "image" && it.uri !in used }
+    // Gli screenshot hanno una categoria a parte: niente confronto "foto simili" (le schermate
+    // della stessa app si somigliano tutte).
+    val screenshots = media.filter { it.kind == "image" && isScreenshot(it) }
+    val screenshotUris = screenshots.mapTo(HashSet()) { it.uri }
+    val remainingImages = media.filter { it.kind == "image" && it.uri !in used && it.uri !in screenshotUris }
     val imageTree = PerceptualHashTree()
     remainingImages.forEach { item -> item.perceptualHash?.let { imageTree.add(it, item) } }
     imageTree.groups().filter { it.size > 1 }.forEachIndexed { index, group ->
@@ -976,6 +996,21 @@ private fun buildGroups(media: List<MediaFile>): GroupsResult {
         }
     }
 
+    // Screenshot non già tra le copie identiche: dal più recente, a gruppi di 30.
+    val remainingScreenshots = screenshots.filter { it.uri !in used }.sortedByDescending { it.dateAdded }
+    val editedScreenshots = findEditedScreenshots(screenshots)
+    remainingScreenshots.chunked(SCREENSHOTS_PER_GROUP).forEachIndexed { index, chunk ->
+        val from = index * SCREENSHOTS_PER_GROUP + 1
+        result += MediaGroup(
+            "screenshots-$index",
+            "image",
+            "Screenshot ${from}–${from + chunk.size - 1} di ${remainingScreenshots.size}",
+            chunk,
+            GroupType.SCREENSHOTS
+        )
+        used += chunk.map { it.uri }
+    }
+
     // Video scaricati dai social non già in altri gruppi: un gruppo per provenienza, tutti spuntati.
     media.filter { it.uri in socialUris && it.uri !in used }
         .groupBy { GalleryHelper.socialSource(it) ?: "Social" }
@@ -999,9 +1034,53 @@ private fun buildGroups(media: List<MediaFile>): GroupsResult {
                 "document" -> 3
                 else -> 4
             }
-        }.thenBy { it.label }
+        }.thenBy { if (it.type == GroupType.SCREENSHOTS) 1 else 0 }
+            .thenBy { if (it.type == GroupType.SCREENSHOTS) it.id.substringAfter("screenshots-").toIntOrNull() ?: 0 else 0 }
+            .thenBy { it.label }
     )
-    return GroupsResult(sorted, socialUris)
+    return GroupsResult(sorted, socialUris, editedScreenshots)
+}
+
+private fun isScreenshot(file: MediaFile): Boolean {
+    val path = (Uri.parse(file.uri).path ?: file.uri).lowercase(Locale.ROOT)
+    val name = file.displayName.lowercase(Locale.ROOT)
+    return path.split('/').any { it == "screenshots" || it == "screenshot" || it == "schermate" } ||
+        name.startsWith("screenshot") || name.startsWith("schermata")
+}
+
+private val EDIT_NAME_HINT = Regex("(edit|modific|markup|annot|disegn|ritaglio|crop)|(_\\d{1,2}|\\(\\d+\\)|~\\d+)$")
+private val EDITOR_SOFTWARE = listOf("editor", "markup", "snapseed", "photoshop", "lightroom", "picsart", "canva", "gimp", "pixlr", "polarr")
+
+/**
+ * Screenshot modificati (frecce, scritte, ritagli). In caso di dubbio lo screenshot è
+ * considerato modificato e quindi tenuto:
+ * - esiste una versione quasi identica più vecchia: quella più recente è la copia annotata;
+ * - il nome contiene segni di modifica (edit, markup, _1, (1), ~2…);
+ * - i metadati EXIF indicano un editor di foto.
+ */
+private fun findEditedScreenshots(screenshots: List<MediaFile>): Set<String> {
+    val edited = HashSet<String>()
+    screenshots.forEach { file ->
+        val base = file.displayName.substringBeforeLast('.').lowercase(Locale.ROOT)
+        if (EDIT_NAME_HINT.containsMatchIn(base)) edited += file.uri
+    }
+    val hashed = screenshots.filter { it.perceptualHash != null }.sortedBy { it.dateAdded }
+    for (i in hashed.indices) {
+        for (j in i + 1 until hashed.size) {
+            val older = hashed[i]
+            val newer = hashed[j]
+            if (older.sha256 == newer.sha256) continue
+            if (java.lang.Long.bitCount(older.perceptualHash!! xor newer.perceptualHash!!) <= 4) edited += newer.uri
+        }
+    }
+    screenshots.filter { it.uri !in edited }.forEach { file ->
+        val path = Uri.parse(file.uri).path ?: return@forEach
+        val software = runCatching {
+            androidx.exifinterface.media.ExifInterface(path).getAttribute(androidx.exifinterface.media.ExifInterface.TAG_SOFTWARE)
+        }.getOrNull()?.lowercase(Locale.ROOT).orEmpty()
+        if (EDITOR_SOFTWARE.any { it in software }) edited += file.uri
+    }
+    return edited
 }
 
 private fun similarNameGroups(items: List<MediaFile>): List<MediaGroup> {
