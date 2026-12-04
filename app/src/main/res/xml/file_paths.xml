@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Cartelle da cui si possono condividere i file (memoria del telefono e schede SD). -->
+<paths>
+    <external-path name="telefono" path="." />
+    <root-path name="archivi" path="/storage" />
+</paths>

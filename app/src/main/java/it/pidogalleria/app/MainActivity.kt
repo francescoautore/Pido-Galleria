@@ -80,6 +80,8 @@ import kotlinx.coroutines.withContext
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -736,14 +738,36 @@ private fun PidoScreen(
         sensitiveData?.findings?.mapNotNull { finding -> mediaByUri[finding.uri]?.let { finding to it } }
             ?.sortedByDescending { it.first.foundAt }
     }
+    // Spunte "elimina" nelle sezioni Sensibili e audio; menu del tocco lungo (condividi, apri, elimina).
+    val deleteMarks = remember { mutableStateMapOf<String, Boolean>() }
+    var menuTarget by remember { mutableStateOf<Pair<MediaFile, (() -> Unit)?>?>(null) }
+    val sectionFiles: List<MediaFile> = when (filter) {
+        MediaFilter.SENSITIVE -> sensitiveFindings.orEmpty().map { it.second }
+        MediaFilter.CHILD -> childFiles.orEmpty().map { it.first }
+        MediaFilter.WHATSAPP_AUDIO -> whatsAppFiles.orEmpty().map { it.first }
+        else -> emptyList()
+    }
+    val sectionToDelete = sectionFiles.filter { deleteMarks[it.uri] == true }.distinctBy { it.uri }
     var showPasswords by remember { mutableStateOf(false) }
     var showNoteWarning by remember { mutableStateOf(false) }
     var sensitiveViewer by remember { mutableStateOf<MediaFile?>(null) }
 
     Scaffold(containerColor = Paper, bottomBar = {
-        if (filter != MediaFilter.SENSITIVE) Surface(color = Color.White, shadowElevation = 12.dp) {
+        Surface(color = Color.White, shadowElevation = 12.dp) {
             Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp)) {
                 FreedSpaceBar(deleteProgress, freedTotal, freeSpace)
+                if (filter == MediaFilter.SENSITIVE || filter == MediaFilter.CHILD || filter == MediaFilter.WHATSAPP_AUDIO) {
+                    Button(
+                        onClick = { onDeleteClick(sectionToDelete, "Categoria $categoryName") },
+                        enabled = sectionToDelete.isNotEmpty() && deleteProgress?.finished != false,
+                        colors = ButtonDefaults.buttonColors(containerColor = DeleteRed, contentColor = Color.White),
+                        modifier = Modifier.fillMaxWidth().padding(top = 8.dp).height(52.dp),
+                        shape = RoundedCornerShape(16.dp)
+                    ) {
+                        Icon(Icons.Default.DeleteOutline, contentDescription = null)
+                        Text("  Elimina ${sectionToDelete.size} spuntati (${formatSize(sectionToDelete.sumOf { it.sizeBytes })})", fontWeight = FontWeight.SemiBold)
+                    }
+                }
                 if (audioToSave.isNotEmpty()) {
                     OutlinedButton(
                         onClick = { onSaveAudio(audioToSave); audioToSave.forEach { audioSaveFlags.remove(it.uri) } },
@@ -751,7 +775,7 @@ private fun PidoScreen(
                         shape = RoundedCornerShape(14.dp)
                     ) { Text("Sposta ${audioToSave.size} audio in “${GalleryHelper.AUDIO_ALBUM}”", color = Sage, fontWeight = FontWeight.SemiBold) }
                 }
-                if (filter != MediaFilter.CHILD && filter != MediaFilter.WHATSAPP_AUDIO) Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.padding(top = 8.dp)) {
+                if (filter != MediaFilter.CHILD && filter != MediaFilter.WHATSAPP_AUDIO && filter != MediaFilter.SENSITIVE) Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.padding(top = 8.dp)) {
                     Button(
                         onClick = { onDeleteClick(batchCandidates, if (batches.size > 1) "Scaglione ${currentBatch?.number}" else "Categoria $categoryName") },
                         enabled = batchCandidates.isNotEmpty() && deleteProgress?.finished != false,
@@ -899,7 +923,10 @@ private fun PidoScreen(
                     canSave = { !inAudioAlbum(it) },
                     onSaveChange = { file, value -> audioSaveFlags[file.uri] = value },
                     onPlay = onPlay,
-                    onAnalyze = { ChildVoiceWorker.enqueue(context) }
+                    onAnalyze = { ChildVoiceWorker.enqueue(context) },
+                    isDeleteChecked = { deleteMarks[it.uri] == true },
+                    onDeleteChange = { file, value -> deleteMarks[file.uri] = value },
+                    onMenu = { file -> menuTarget = file to { onPlay(file) } }
                 )
                 filter == MediaFilter.WHATSAPP_AUDIO -> audioSectionItems(
                     keyPrefix = "wa",
@@ -915,7 +942,10 @@ private fun PidoScreen(
                     canSave = { !inAudioAlbum(it) },
                     onSaveChange = { file, value -> audioSaveFlags[file.uri] = value },
                     onPlay = onPlay,
-                    onAnalyze = { ChildVoiceWorker.enqueue(context) }
+                    onAnalyze = { ChildVoiceWorker.enqueue(context) },
+                    isDeleteChecked = { deleteMarks[it.uri] == true },
+                    onDeleteChange = { file, value -> deleteMarks[file.uri] = value },
+                    onMenu = { file -> menuTarget = file to { onPlay(file) } }
                 )
                 filter == MediaFilter.SENSITIVE -> sensitiveItems(
                     status = sensitiveStatus,
@@ -933,6 +963,9 @@ private fun PidoScreen(
                         Toast.makeText(context, "Account copiati", Toast.LENGTH_SHORT).show()
                     },
                     onOpen = { file -> sensitiveViewer = file },
+                    isDeleteChecked = { deleteMarks[it.uri] == true },
+                    onDeleteChange = { file, value -> deleteMarks[file.uri] = value },
+                    onMenu = { file -> menuTarget = file to { sensitiveViewer = file } },
                     onDismiss = { finding, file ->
                         scope.launch {
                             val ok = withContext(Dispatchers.IO) { SensitiveStore.dismiss(context, finding, file) }
@@ -1001,7 +1034,14 @@ private fun PidoScreen(
                                 onOpen = { viewer = group to index },
                                 saveAudio = if (group.kind == "audio" && isKept(group, file) && !inAudioAlbum(file)) audioSaveFlags[file.uri] == true else null,
                                 onSaveAudioChange = { audioSaveFlags[file.uri] = it },
-                                childVoice = file.uri in childUris
+                                childVoice = file.uri in childUris,
+                                onLongPress = {
+                                    menuTarget = file to when {
+                                        file.isPreviewable() -> ({ viewer = group to index })
+                                        group.kind == "audio" -> ({ onPlay(file) })
+                                        else -> null
+                                    }
+                                }
                             )
                         }
                         item(key = "e-$batchIndex-${group.id}", contentType = "group-footer") {
@@ -1089,10 +1129,19 @@ private fun PidoScreen(
             onDoubleTap = { file ->
                 hiddenActions[file.uri] = if (hiddenActionOf(file) == HiddenAction.KEEP) HiddenAction.DELETE else HiddenAction.KEEP
             },
-            onOpen = { index -> hiddenViewer = index },
+            onMenu = { file, index -> menuTarget = file to { hiddenViewer = index } },
             onDelete = { files, scope -> onDeleteClick(files, scope) },
             onMove = { files, scope -> onMoveHidden(files, scope) },
             onDismiss = { showHiddenGrid = false }
+        )
+    }
+    menuTarget?.let { (file, open) ->
+        FileActionsDialog(
+            file = file,
+            onShare = { ShareHelper.share(context, listOf(file)) },
+            onOpen = open,
+            onDelete = { onDeleteClick(listOf(file), "File “${file.displayName}”") },
+            onDismiss = { menuTarget = null }
         )
     }
     hiddenViewer?.let { start ->
@@ -1179,18 +1228,24 @@ private fun GroupHeader(group: MediaGroup) {
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun FileRow(
     group: MediaGroup, file: MediaFile, keep: Boolean, suggested: Boolean, social: Boolean, editedScreenshot: Boolean, source: GalleryHelper.Source, details: String,
     onKeepChange: (MediaFile, Boolean) -> Unit, onPlay: (MediaFile) -> Unit, onOpen: () -> Unit,
-    saveAudio: Boolean? = null, onSaveAudioChange: (Boolean) -> Unit = {}, childVoice: Boolean = false
+    saveAudio: Boolean? = null, onSaveAudioChange: (Boolean) -> Unit = {}, childVoice: Boolean = false,
+    onLongPress: () -> Unit = {}
 ) {
     val previewable = file.isPreviewable()
     Surface(color = Color.White, modifier = Modifier.fillMaxWidth()) {
         Column(Modifier.padding(horizontal = 14.dp)) {
             HorizontalDivider(color = Color(0xFFEDEDE8))
             Row(
-                Modifier.fillMaxWidth().then(if (previewable) Modifier.clickable(onClick = onOpen) else Modifier).padding(vertical = 8.dp),
+                // Tocco: apri (o ascolta). Tenendo premuto: condividi, apri o elimina.
+                Modifier.fillMaxWidth().combinedClickable(
+                    onClick = { if (previewable) onOpen() else if (group.kind == "audio") onPlay(file) },
+                    onLongClick = onLongPress
+                ).padding(vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 if (previewable) {

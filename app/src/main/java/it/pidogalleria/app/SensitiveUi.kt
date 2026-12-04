@@ -2,6 +2,7 @@ package it.pidogalleria.app
 
 import android.net.Uri
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.layout.Arrangement
@@ -18,6 +19,8 @@ import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -61,7 +64,10 @@ internal fun LazyListScope.sensitiveItems(
     onCreateNote: () -> Unit,
     onCopy: () -> Unit,
     onOpen: (MediaFile) -> Unit,
-    onDismiss: (SensitiveStore.Finding, MediaFile) -> Unit
+    onDismiss: (SensitiveStore.Finding, MediaFile) -> Unit,
+    isDeleteChecked: (MediaFile) -> Boolean,
+    onDeleteChange: (MediaFile, Boolean) -> Unit,
+    onMenu: (MediaFile) -> Unit
 ) {
     item(key = "sens-status") {
         Card(colors = CardDefaults.cardColors(containerColor = Color.White), shape = RoundedCornerShape(18.dp)) {
@@ -144,15 +150,21 @@ internal fun LazyListScope.sensitiveItems(
         val inCategory = findings.filter { it.first.category == category }
         if (inCategory.isEmpty()) return@forEach
         item(key = "sens-h-${category.name}") {
-            Text(
-                "${category.label} · ${inCategory.size}",
-                fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 18.dp, bottom = 6.dp)
-            )
+            val allChecked = inCategory.all { isDeleteChecked(it.second) }
+            Row(Modifier.fillMaxWidth().padding(top = 14.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text("${category.label} · ${inCategory.size}", fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                TextButton(onClick = { inCategory.forEach { onDeleteChange(it.second, !allChecked) } }) {
+                    Text(if (allChecked) "Togli spunte" else "Spunta tutte da eliminare", color = Color(0xFFC62828), style = MaterialTheme.typography.labelMedium)
+                }
+            }
         }
         items(inCategory.chunked(3), key = { row -> "sens-r-${category.name}-${row.first().first.uri}" }) { row ->
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 row.forEach { (finding, file) ->
-                    SensitiveTile(finding, file, Modifier.weight(1f), onOpen = { onOpen(file) }, onDismiss = { onDismiss(finding, file) })
+                    SensitiveTile(
+                        finding, file, Modifier.weight(1f), onOpen = { onOpen(file) }, onDismiss = { onDismiss(finding, file) },
+                        deleteChecked = isDeleteChecked(file), onDeleteChange = { onDeleteChange(file, it) }, onMenu = { onMenu(file) }
+                    )
                 }
                 repeat(3 - row.size) { Spacer(Modifier.weight(1f)) }
             }
@@ -167,12 +179,16 @@ internal fun LazyListScope.sensitiveItems(
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun SensitiveTile(finding: SensitiveStore.Finding, file: MediaFile, modifier: Modifier, onOpen: () -> Unit, onDismiss: () -> Unit) {
+private fun SensitiveTile(
+    finding: SensitiveStore.Finding, file: MediaFile, modifier: Modifier, onOpen: () -> Unit, onDismiss: () -> Unit,
+    deleteChecked: Boolean, onDeleteChange: (Boolean) -> Unit, onMenu: () -> Unit
+) {
     val context = LocalContext.current
     Column(modifier.padding(bottom = 8.dp)) {
         Box(
             Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(8.dp)).background(Color(0xFFE9E7E0))
-                .combinedClickable(onClick = onOpen)
+                .border(if (deleteChecked) 3.dp else 0.dp, if (deleteChecked) Color(0xFFC62828) else Color.Transparent, RoundedCornerShape(8.dp))
+                .combinedClickable(onClick = onOpen, onLongClick = onMenu)
         ) {
             AsyncImage(
                 model = ImageRequest.Builder(context).data(Uri.parse(file.uri)).size(360).build(),
@@ -180,6 +196,15 @@ private fun SensitiveTile(finding: SensitiveStore.Finding, file: MediaFile, modi
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize()
             )
+            // Spunta per eliminare (in alto a destra).
+            Surface(color = Color(0xCCFFFFFF), shape = RoundedCornerShape(6.dp), modifier = Modifier.align(Alignment.TopEnd).padding(3.dp)) {
+                Checkbox(
+                    checked = deleteChecked,
+                    onCheckedChange = onDeleteChange,
+                    modifier = Modifier.size(32.dp),
+                    colors = CheckboxDefaults.colors(checkedColor = Color(0xFFC62828), uncheckedColor = Color(0xFFC62828), checkmarkColor = Color.White)
+                )
+            }
             Surface(color = Color(0xCC000000), modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth()) {
                 Text(
                     finding.reasons.firstOrNull() ?: finding.category.label,

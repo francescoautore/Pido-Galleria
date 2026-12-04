@@ -69,7 +69,7 @@ private val GridMuted = Color(0xFF6D746D)
  * Tutti partono spuntati per l'eliminazione.
  * - Un tocco toglie la spunta di eliminazione e mette quella di spostamento in galleria (e viceversa).
  * - Due tocchi: il file resta dov'è, senza eliminarlo né spostarlo.
- * - Tenendo premuto si apre a schermo intero.
+ * - Tenendo premuto: condividi, apri a schermo intero o elimina.
  * I pulsanti in basso agiscono sullo scaglione visibile sullo schermo.
  */
 @Composable
@@ -83,7 +83,7 @@ internal fun HiddenMediaGrid(
     actionOf: (MediaFile) -> HiddenAction,
     onTap: (MediaFile) -> Unit,
     onDoubleTap: (MediaFile) -> Unit,
-    onOpen: (Int) -> Unit,
+    onMenu: (MediaFile, Int) -> Unit,
     onDelete: (List<MediaFile>, String) -> Unit,
     onMove: (List<MediaFile>, String) -> Unit,
     onDismiss: () -> Unit
@@ -123,7 +123,7 @@ internal fun HiddenMediaGrid(
                             }
                         }
                         Text(
-                            "Rosso = elimina. Un tocco: verde = sposta in galleria (un altro tocco torna rosso). Due tocchi: resta dov’è. Tieni premuto per vedere a schermo intero.",
+                            "Rosso = elimina. Un tocco: verde = sposta in galleria (un altro tocco torna rosso). Due tocchi: resta dov’è. Tieni premuto: condividi, apri o elimina.",
                             color = GridMuted, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(start = 12.dp, top = 2.dp)
                         )
                     }
@@ -158,7 +158,7 @@ internal fun HiddenMediaGrid(
                                 action = actionOf(file),
                                 onTap = { onTap(file) },
                                 onDoubleTap = { onDoubleTap(file) },
-                                onLongPress = { onOpen(indexOfUri[file.uri] ?: 0) }
+                                onLongPress = { onMenu(file, indexOfUri[file.uri] ?: 0) }
                             )
                         }
                     }

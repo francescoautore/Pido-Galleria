@@ -1,7 +1,9 @@
 package it.pidogalleria.app
 
 import android.net.Uri
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -32,6 +34,7 @@ import androidx.compose.ui.unit.dp
 private val ChildSage = Color(0xFF386B55)
 private val ChildMuted = Color(0xFF6D746D)
 private val ChildAccent = Color(0xFF8A4FB5)
+private val ChildDelete = Color(0xFFC62828)
 
 /** Etichetta mostrata sugli audio con voci di bambini. */
 internal const val CHILD_VOICE_LABEL = "👶 Voci di bambini"
@@ -58,7 +61,10 @@ internal fun LazyListScope.audioSectionItems(
     canSave: (MediaFile) -> Boolean,
     onSaveChange: (MediaFile, Boolean) -> Unit,
     onPlay: (MediaFile) -> Unit,
-    onAnalyze: () -> Unit
+    onAnalyze: () -> Unit,
+    isDeleteChecked: (MediaFile) -> Boolean,
+    onDeleteChange: (MediaFile, Boolean) -> Unit,
+    onMenu: (MediaFile) -> Unit
 ) {
     item(key = "$keyPrefix-status") {
         Card(colors = CardDefaults.cardColors(containerColor = Color.White), shape = RoundedCornerShape(18.dp)) {
@@ -104,31 +110,43 @@ internal fun LazyListScope.audioSectionItems(
                                     color = ChildMuted, style = MaterialTheme.typography.bodySmall
                                 )
                             }
-                            if (savable.isNotEmpty()) {
-                                TextButton(onClick = { savable.forEach { onSaveChange(it, !allChecked) } }) {
-                                    Text(if (allChecked) "Togli tutte" else "Spunta tutte", color = ChildSage)
+                            Column(horizontalAlignment = Alignment.End) {
+                                if (savable.isNotEmpty()) {
+                                    TextButton(onClick = { savable.forEach { onSaveChange(it, !allChecked) } }, contentPadding = PaddingValues(horizontal = 8.dp)) {
+                                        Text(if (allChecked) "Togli “salva”" else "Salva tutte", color = ChildSage, style = MaterialTheme.typography.labelMedium)
+                                    }
+                                }
+                                val allDelete = batch.items.all { isDeleteChecked(it.first) }
+                                TextButton(onClick = { batch.items.forEach { onDeleteChange(it.first, !allDelete) } }, contentPadding = PaddingValues(horizontal = 8.dp)) {
+                                    Text(if (allDelete) "Togli “elimina”" else "Elimina tutte", color = ChildDelete, style = MaterialTheme.typography.labelMedium)
                                 }
                             }
                         }
                     }
                 }
                 items(batch.items, key = { "$keyPrefix-${batch.number}-${it.first.uri}" }) { (file, score) ->
-                    AudioRow(file, score, showScore, isSaveChecked(file), canSave(file), { onSaveChange(file, it) }, { onPlay(file) })
+                    AudioRow(
+                        file, score, showScore, isSaveChecked(file), canSave(file), { onSaveChange(file, it) }, { onPlay(file) },
+                        deleteChecked = isDeleteChecked(file), onDeleteChange = { onDeleteChange(file, it) }, onMenu = { onMenu(file) }
+                    )
                 }
             }
         }
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun AudioRow(
     file: MediaFile, score: Float, showScore: Boolean, saveChecked: Boolean, canSave: Boolean,
-    onSaveChange: (Boolean) -> Unit, onPlay: () -> Unit
+    onSaveChange: (Boolean) -> Unit, onPlay: () -> Unit,
+    deleteChecked: Boolean, onDeleteChange: (Boolean) -> Unit, onMenu: () -> Unit
 ) {
-    Surface(color = Color.White, modifier = Modifier.fillMaxWidth()) {
+    Surface(color = if (deleteChecked) Color(0xFFFDF0F0) else Color.White, modifier = Modifier.fillMaxWidth()) {
         Column(Modifier.padding(horizontal = 14.dp)) {
             HorizontalDivider(color = Color(0xFFEDEDE8))
-            Column(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
+            // Tenendo premuto: condividi, ascolta o elimina.
+            Column(Modifier.fillMaxWidth().combinedClickable(onClick = onPlay, onLongClick = onMenu).padding(vertical = 8.dp)) {
                 Text(file.displayName, maxLines = 2, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.Medium)
                 val folder = Uri.parse(file.uri).path?.substringBeforeLast('/')?.substringAfterLast('/').orEmpty()
                 val date = java.text.SimpleDateFormat("d MMM yyyy", java.util.Locale.ITALY).format(java.util.Date(file.dateAdded))
@@ -151,6 +169,14 @@ private fun AudioRow(
                     } else {
                         Text("  già in “${GalleryHelper.AUDIO_ALBUM}”", style = MaterialTheme.typography.labelSmall, color = ChildMuted)
                     }
+                }
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.clickable { onDeleteChange(!deleteChecked) }) {
+                    Checkbox(
+                        checked = deleteChecked,
+                        onCheckedChange = onDeleteChange,
+                        colors = CheckboxDefaults.colors(checkedColor = ChildDelete, uncheckedColor = ChildDelete, checkmarkColor = Color.White)
+                    )
+                    Text("Elimina", style = MaterialTheme.typography.labelSmall, color = ChildDelete)
                 }
             }
         }
