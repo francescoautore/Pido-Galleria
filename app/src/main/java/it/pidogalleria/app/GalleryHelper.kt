@@ -66,6 +66,10 @@ object GalleryHelper {
     }
 
     fun isNote(file: MediaFile): Boolean = noteAppOf(file) != null
+
+    /** Audio di WhatsApp (anche Business): vocali e audio ricevuti o inviati. */
+    fun isWhatsAppAudio(file: MediaFile): Boolean =
+        file.kind == "audio" && "whatsapp" in (Uri.parse(file.uri).path ?: file.uri).lowercase(Locale.ROOT)
     data class Source(val label: String, val kind: SourceKind)
 
     /**

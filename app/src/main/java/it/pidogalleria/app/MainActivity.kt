@@ -495,11 +495,11 @@ class MainActivity : ComponentActivity() {
 }
 
 
-private enum class MediaFilter { ALL, PHOTOS, SCREENSHOTS, SENSITIVE, VIDEOS, AUDIO, CHILD, DOCUMENTS, NOTES, OTHER }
+private enum class MediaFilter { ALL, PHOTOS, SCREENSHOTS, SENSITIVE, VIDEOS, AUDIO, WHATSAPP_AUDIO, CHILD, DOCUMENTS, NOTES, OTHER }
 
 private val FILTER_LABELS = listOf(
     MediaFilter.ALL to "Tutti", MediaFilter.PHOTOS to "Foto", MediaFilter.SCREENSHOTS to "Screenshot", MediaFilter.SENSITIVE to "Sensibili", MediaFilter.VIDEOS to "Video",
-    MediaFilter.AUDIO to "Audio", MediaFilter.CHILD to "Voci bambini", MediaFilter.DOCUMENTS to "Documenti", MediaFilter.NOTES to "Note", MediaFilter.OTHER to "Altri file"
+    MediaFilter.AUDIO to "Audio", MediaFilter.WHATSAPP_AUDIO to "Audio di WhatsApp", MediaFilter.CHILD to "Audio con bambini", MediaFilter.DOCUMENTS to "Documenti", MediaFilter.NOTES to "Note", MediaFilter.OTHER to "Altri file"
 )
 
 /** Avanzamento di un'eliminazione, aggiornato file per file. */
@@ -607,7 +607,7 @@ private fun PidoScreen(
                 MediaFilter.AUDIO -> !note && group.kind == "audio"
                 MediaFilter.DOCUMENTS -> !note && group.kind == "document"
                 MediaFilter.OTHER -> !note && group.kind == "file"
-                MediaFilter.SENSITIVE, MediaFilter.CHILD -> false
+                MediaFilter.SENSITIVE, MediaFilter.CHILD, MediaFilter.WHATSAPP_AUDIO -> false
             }
         }
     }
@@ -646,8 +646,27 @@ private fun PidoScreen(
             ?.sortedByDescending { it.second }
     }
     val childUris = remember(childFiles) { childFiles.orEmpty().mapTo(HashSet()) { it.first.uri } }
-    val audioToSave = if (filter == MediaFilter.CHILD) {
-        childFiles.orEmpty().map { it.first }.filter { audioSaveFlags[it.uri] == true && !inAudioAlbum(it) }
+    // Audio di WhatsApp già ascoltati e senza voci di bambini, dal più recente.
+    val whatsAppAll = remember(media) { media.orEmpty().filter { GalleryHelper.isWhatsAppAudio(it) } }
+    val whatsAppFiles = remember(whatsAppAll, childData) {
+        childData?.let { data ->
+            whatsAppAll.filter { file -> data[file.uri]?.let { !it.found && it.signature == ChildVoiceStore.signatureOf(file) } == true }
+                .sortedByDescending { it.dateAdded }
+                .map { it to 0f }
+        }
+    }
+    val whatsAppPending = whatsAppAll.size - (whatsAppFiles?.size ?: 0) - whatsAppAll.count { it.uri in childUris }
+    // Scaglioni da 50, stabili come gli altri.
+    val audioBatchers = remember { HashMap<MediaFilter, StableBatcher<String>>() }
+    val childBatches = remember(childFiles) {
+        childFiles?.let { list -> audioBatchers.getOrPut(MediaFilter.CHILD) { StableBatcher() }.split(list, AUDIO_PER_BATCH) { it.first.uri } }
+    }
+    val whatsAppBatches = remember(whatsAppFiles) {
+        whatsAppFiles?.let { list -> audioBatchers.getOrPut(MediaFilter.WHATSAPP_AUDIO) { StableBatcher() }.split(list, AUDIO_PER_BATCH) { it.first.uri } }
+    }
+    val audioToSave = if (filter == MediaFilter.CHILD || filter == MediaFilter.WHATSAPP_AUDIO) {
+        (if (filter == MediaFilter.CHILD) childFiles else whatsAppFiles).orEmpty().map { it.first }
+            .filter { audioSaveFlags[it.uri] == true && !inAudioAlbum(it) }
     } else {
         groups.orEmpty().filter { it.kind == "audio" }
             .flatMap { group -> group.files.filter { isKept(group, it) && audioSaveFlags[it.uri] == true && !inAudioAlbum(it) } }
@@ -732,7 +751,7 @@ private fun PidoScreen(
                         shape = RoundedCornerShape(14.dp)
                     ) { Text("Sposta ${audioToSave.size} audio in “${GalleryHelper.AUDIO_ALBUM}”", color = Sage, fontWeight = FontWeight.SemiBold) }
                 }
-                if (filter != MediaFilter.CHILD) Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.padding(top = 8.dp)) {
+                if (filter != MediaFilter.CHILD && filter != MediaFilter.WHATSAPP_AUDIO) Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.padding(top = 8.dp)) {
                     Button(
                         onClick = { onDeleteClick(batchCandidates, if (batches.size > 1) "Scaglione ${currentBatch?.number}" else "Categoria $categoryName") },
                         enabled = batchCandidates.isNotEmpty() && deleteProgress?.finished != false,
@@ -866,9 +885,32 @@ private fun PidoScreen(
                 }
             }
             when {
-                filter == MediaFilter.CHILD -> childVoiceItems(
+                filter == MediaFilter.CHILD -> audioSectionItems(
+                    keyPrefix = "child",
+                    title = "Audio con bambini",
+                    description = "Gli audio vengono ascoltati sul telefono, senza internet, con il riconoscimento dei suoni di Google (YAMNet): parlato e canto di bambini, balbettio, pianto e risate di neonato, bambini che giocano. Funziona meglio con bambini piccoli. I più sicuri sono in alto.",
+                    emptyText = if (childStatus.running) "Nessun audio con voci di bambini finora." else "Nessun audio con voci di bambini trovato.",
                     status = childStatus,
-                    files = childFiles,
+                    batches = childBatches,
+                    totalFiles = childFiles?.size ?: 0,
+                    pendingText = null,
+                    showScore = true,
+                    isSaveChecked = { audioSaveFlags[it.uri] == true },
+                    canSave = { !inAudioAlbum(it) },
+                    onSaveChange = { file, value -> audioSaveFlags[file.uri] = value },
+                    onPlay = onPlay,
+                    onAnalyze = { ChildVoiceWorker.enqueue(context) }
+                )
+                filter == MediaFilter.WHATSAPP_AUDIO -> audioSectionItems(
+                    keyPrefix = "wa",
+                    title = "Audio di WhatsApp",
+                    description = "Vocali e audio di WhatsApp (anche Business) in cui non sono state sentite voci di bambini; quelli con bambini stanno in “Audio con bambini”. Dal più recente.",
+                    emptyText = if (childStatus.running) "Nessun audio di WhatsApp ascoltato finora." else "Nessun audio di WhatsApp senza bambini.",
+                    status = childStatus,
+                    batches = whatsAppBatches,
+                    totalFiles = whatsAppFiles?.size ?: 0,
+                    pendingText = if (whatsAppPending > 0) "$whatsAppPending audio di WhatsApp ancora da ascoltare: compariranno qui o in “Audio con bambini”." else null,
+                    showScore = false,
                     isSaveChecked = { audioSaveFlags[it.uri] == true },
                     canSave = { !inAudioAlbum(it) },
                     onSaveChange = { file, value -> audioSaveFlags[file.uri] = value },

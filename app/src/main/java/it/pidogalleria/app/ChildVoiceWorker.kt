@@ -95,7 +95,8 @@ class ChildVoiceWorker(context: Context, params: WorkerParameters) : CoroutineWo
             val known = ChildVoiceStore.load(context)
             val audios = AppDatabase.get(context).mediaDao().getAll()
                 .filter { it.kind == "audio" && known[it.uri]?.signature != ChildVoiceStore.signatureOf(it) }
-                .sortedByDescending { it.dateAdded }
+                // Prima gli audio di WhatsApp, poi gli altri; dal più recente.
+                .sortedWith(compareBy<MediaFile>({ if (GalleryHelper.isWhatsAppAudio(it)) 0 else 1 }, { -it.dateAdded }))
             val total = audios.size
             var done = 0
             var found = 0
