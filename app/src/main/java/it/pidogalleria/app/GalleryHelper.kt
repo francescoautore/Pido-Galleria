@@ -35,7 +35,33 @@ object GalleryHelper {
         }
     }
 
-    enum class SourceKind { MESSAGING, SOCIAL, CAMERA, GALLERY, DOWNLOAD, OTHER }
+    enum class SourceKind { MESSAGING, SOCIAL, CAMERA, GALLERY, DOWNLOAD, NOTES, OTHER }
+
+    /**
+     * App di note da cui proviene il file (Samsung Notes, Google Keep, ColorNote, OneNote, …),
+     * dedotta da cartella, nome del pacchetto ed estensione. Null se non è un file di note.
+     */
+    fun noteAppOf(file: MediaFile): String? {
+        val path = (Uri.parse(file.uri).path ?: file.uri).lowercase(Locale.ROOT)
+        val segments = path.split('/')
+        val folders = segments.dropLast(1)
+        val name = segments.lastOrNull().orEmpty()
+        fun has(vararg keys: String) = keys.any { it in path }
+        return when {
+            has("samsung notes", "samsungnotes", "samsung_notes", "com.samsung.android.app.notes", "/snote", "s note", "s-note", "snotes") ||
+                name.startsWith("samsung notes") || name.startsWith("samsungnotes") ||
+                name.substringAfterLast('.', "") in setOf("sdoc", "sdocx", "spd", "snb") -> "Samsung Notes"
+            has("com.google.android.keep", "google keep", "googlekeep") || folders.contains("keep") || name.startsWith("keep_") -> "Google Keep"
+            has("colornote", "com.socialnmobile") -> "ColorNote"
+            has("onenote") || name.substringAfterLast('.', "") in setOf("one", "onepkg") -> "OneNote"
+            has("evernote") || name.endsWith(".enex") -> "Evernote"
+            has("notability", "noteshelf", "goodnotes", "squid", "nebo", "simplenote", "notesmaster") -> "App di note"
+            folders.any { it == "notes" || it == "note" || it == "notebook" || it == "notebooks" || it == "memo" || it == "memos" || it == "quick note" } -> "Note"
+            else -> null
+        }
+    }
+
+    fun isNote(file: MediaFile): Boolean = noteAppOf(file) != null
     data class Source(val label: String, val kind: SourceKind)
 
     /**
@@ -47,7 +73,9 @@ object GalleryHelper {
         val segments = path.split('/')
         fun has(vararg keys: String) = keys.any { it in path }
         val social = socialSource(file)
+        val note = noteAppOf(file)
         return when {
+            note != null -> Source("Note · $note", SourceKind.NOTES)
             has("whatsapp") -> Source("WhatsApp", SourceKind.MESSAGING)
             has("telegram") -> Source("Telegram", SourceKind.MESSAGING)
             has("signal") && has("/signal") -> Source("Signal", SourceKind.MESSAGING)

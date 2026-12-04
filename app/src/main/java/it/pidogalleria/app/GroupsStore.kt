@@ -117,8 +117,16 @@ internal object GroupsStore {
             val type = runCatching { GroupType.valueOf(group.type) }.getOrNull() ?: return@mapNotNull null
             val files = group.uris.mapNotNull { byUri[it] }
             val minimum = if (type == GroupType.SCREENSHOTS || type == GroupType.SOCIAL_VIDEOS) 1 else 2
-            if (files.size < minimum) null else MediaGroup(group.id, group.kind, group.label, files, type)
-        }
+            // I file delle app di note (Samsung Notes, Keep, …) non si mescolano con gli altri:
+            // un gruppo misto diventa due gruppi separati.
+            val (notes, others) = files.partition { GalleryHelper.isNote(it) }
+            listOfNotNull(
+                others.takeIf { it.size >= minimum }?.let { MediaGroup(group.id, group.kind, group.label, it, type) },
+                notes.takeIf { it.size >= minimum }?.let {
+                    MediaGroup(if (others.isEmpty()) group.id else "${group.id}~note", group.kind, group.label, it, type)
+                }
+            )
+        }.flatten()
         return GroupsResult(
             groups,
             raw.socialUris.filterTo(HashSet()) { it in byUri },

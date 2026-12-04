@@ -152,7 +152,7 @@ internal fun buildGroups(media: List<MediaFile>): GroupsResult {
     return GroupsResult(sorted, socialUris, editedScreenshots)
 }
 
-private fun isScreenshot(file: MediaFile): Boolean {
+internal fun isScreenshot(file: MediaFile): Boolean {
     val path = (Uri.parse(file.uri).path ?: file.uri).lowercase(Locale.ROOT)
     val name = file.displayName.lowercase(Locale.ROOT)
     return path.split('/').any { it == "screenshots" || it == "screenshot" || it == "schermate" } ||

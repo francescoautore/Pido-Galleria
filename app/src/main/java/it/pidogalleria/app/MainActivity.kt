@@ -2,6 +2,8 @@ package it.pidogalleria.app
 
 import android.Manifest
 import android.content.Intent
+import android.os.Environment
+import android.os.StatFs
 import android.content.pm.PackageManager
 import android.os.Build
 import androidx.activity.result.contract.ActivityResultContracts
@@ -109,6 +111,9 @@ class MainActivity : ComponentActivity() {
     private lateinit var db: AppDatabase
     private var player: MediaPlayer? = null
     private var resumeHandler: (() -> Unit)? = null
+    // Memoria liberata, aggiornata in tempo reale durante l'eliminazione.
+    private var deleteProgress by mutableStateOf<DeleteProgress?>(null)
+    private var freedTotal by mutableStateOf(0L)
     private val notificationPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
 
     /** Su Android 13+ serve il permesso per avvisare quando il confronto in background è finito. */
@@ -125,6 +130,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         db = AppDatabase.get(this)
         askNotificationPermissionOnce()
+        freedTotal = getSharedPreferences("scan", MODE_PRIVATE).getLong("freed_total", 0L)
         // Miniature anche per i video (primo fotogramma).
         Coil.setImageLoader(ImageLoader.Builder(this).components { add(VideoFrameDecoder.Factory()) }.build())
         lifecycleScope.launch(Dispatchers.IO) { runCatching { db.photoStatsDao().deleteOrphans() } }
@@ -155,6 +161,7 @@ class MainActivity : ComponentActivity() {
             var progressStage by remember { mutableStateOf("Pronto") }
             var groupsStamp by remember { mutableStateOf(0L) }
             var groupsRunning by remember { mutableStateOf(false) }
+            var freeSpace by remember { mutableStateOf(0L) }
             val prefs = remember { getSharedPreferences("scan", MODE_PRIVATE) }
             var hasFullAccess by remember { mutableStateOf(MediaScanner.hasStorageAccess(this@MainActivity)) }
             var showAccessRationale by remember { mutableStateOf(false) }
@@ -170,6 +177,7 @@ class MainActivity : ComponentActivity() {
                     progressStage = prefs.getString("progress_stage", "Pronto") ?: "Pronto"
                     groupsStamp = prefs.getLong("groups_stamp", 0L)
                     groupsRunning = prefs.getBoolean("groups_running", false)
+                    freeSpace = runCatching { StatFs(Environment.getExternalStorageDirectory().path).availableBytes }.getOrDefault(0L)
                     lastScanText = when {
                         error != null -> "Errore scansione: $error"
                         time > 0L -> "Ultima scansione: ${java.text.SimpleDateFormat("dd/MM, HH:mm", Locale.ITALY).format(java.util.Date(time))} · ${prefs.getInt("last_count", 0)} file"
@@ -261,14 +269,17 @@ class MainActivity : ComponentActivity() {
                     },
                     onKeepChange = { file, keep -> lifecycleScope.launch { db.mediaDao().setKeep(file.uri, keep) } },
                     onPlay = { file -> playAudio(Uri.parse(file.uri)) },
-                    onDeleteClick = { selected, scope -> pendingItems = selected; pendingScope = scope; showDeleteConfirm = true }
+                    onDeleteClick = { selected, scope -> pendingItems = selected; pendingScope = scope; showDeleteConfirm = true },
+                    deleteProgress = deleteProgress,
+                    freedTotal = freedTotal,
+                    freeSpace = freeSpace
                 )
             }
             if (showDeleteConfirm) {
                 AlertDialog(
                     onDismissRequest = { showDeleteConfirm = false },
                     title = { Text("Conferma eliminazione") },
-                    text = { Text("$pendingScope: ${pendingItems.size} file spuntati per l’eliminazione. Il resto non viene toccato e i file senza spunta rossa sono esclusi. Verranno eliminati solo dopo questa conferma.") },
+                    text = { Text("$pendingScope: ${pendingItems.size} file spuntati per l’eliminazione (${formatSize(pendingItems.sumOf { it.sizeBytes })}). Il resto non viene toccato e i file senza spunta rossa sono esclusi. Verranno eliminati solo dopo questa conferma.") },
                     confirmButton = {
                         TextButton(onClick = {
                             showDeleteConfirm = false
@@ -403,22 +414,49 @@ class MainActivity : ComponentActivity() {
             Toast.makeText(this, "L’accesso ai file non è più attivo. Riabilitalo nelle Impostazioni.", Toast.LENGTH_LONG).show()
             return
         }
-        Toast.makeText(this, "Eliminazione di ${files.size} file in corso…", Toast.LENGTH_SHORT).show()
+        if (deleteProgress?.finished == false) {
+            Toast.makeText(this, "Attendi la fine dell’eliminazione in corso", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val prefs = getSharedPreferences("scan", MODE_PRIVATE)
+        val startTotal = prefs.getLong("freed_total", 0L)
+        deleteProgress = DeleteProgress(0, files.size, 0L, finished = false)
         lifecycleScope.launch {
             val (deleted, failed) = withContext(Dispatchers.IO) {
                 val deleted = mutableListOf<String>()
                 var failed = 0
-                files.forEach { item ->
+                var freed = 0L
+                var lastUpdate = 0L
+                files.forEachIndexed { index, item ->
                     val uri = Uri.parse(item.uri)
                     val path = uri.path
                     val file = if (uri.scheme == "file" && path != null) File(path) else null
-                    if (file != null && file.isFile && file.delete()) deleted += item.uri else failed++
+                    val size = file?.length() ?: 0L
+                    if (file != null && file.isFile && file.delete()) {
+                        deleted += item.uri
+                        freed += size
+                    } else failed++
+                    // Aggiornamento in tempo reale (al massimo ogni 80 ms per non rallentare).
+                    val now = System.currentTimeMillis()
+                    if (now - lastUpdate >= 80 || index == files.lastIndex) {
+                        lastUpdate = now
+                        withContext(Dispatchers.Main) {
+                            deleteProgress = DeleteProgress(index + 1, files.size, freed, finished = false)
+                            freedTotal = startTotal + freed
+                        }
+                    }
+                }
+                prefs.edit().putLong("freed_total", startTotal + freed).apply()
+                withContext(Dispatchers.Main) {
+                    deleteProgress = DeleteProgress(deleted.size, files.size, freed, finished = true)
+                    freedTotal = startTotal + freed
                 }
                 runCatching { GroupsStore.applyChanges(this@MainActivity, removed = deleted.toSet()) }
                 deleted.chunked(500).forEach { db.mediaDao().deleteUris(it) }
                 deleted to failed
             }
-            val message = if (failed == 0) "Eliminati ${deleted.size} file" else "Eliminati ${deleted.size}; ${failed} non eliminati"
+            val freedText = formatSize(deleteProgress?.freedBytes ?: 0L)
+            val message = if (failed == 0) "Eliminati ${deleted.size} file · liberati $freedText" else "Eliminati ${deleted.size} (liberati $freedText); $failed non eliminati"
             Toast.makeText(this@MainActivity, message, Toast.LENGTH_LONG).show()
         }
     }
@@ -432,7 +470,15 @@ class MainActivity : ComponentActivity() {
 }
 
 
-private enum class MediaFilter { ALL, PHOTOS, SCREENSHOTS, VIDEOS, AUDIO, DOCUMENTS, OTHER }
+private enum class MediaFilter { ALL, PHOTOS, SCREENSHOTS, VIDEOS, AUDIO, DOCUMENTS, NOTES, OTHER }
+
+private val FILTER_LABELS = listOf(
+    MediaFilter.ALL to "Tutti", MediaFilter.PHOTOS to "Foto", MediaFilter.SCREENSHOTS to "Screenshot", MediaFilter.VIDEOS to "Video",
+    MediaFilter.AUDIO to "Audio", MediaFilter.DOCUMENTS to "Documenti", MediaFilter.NOTES to "Note", MediaFilter.OTHER to "Altri file"
+)
+
+/** Avanzamento di un'eliminazione, aggiornato file per file. */
+internal data class DeleteProgress(val done: Int, val total: Int, val freedBytes: Long, val finished: Boolean)
 
 private const val GROUPS_PER_BATCH = 30
 private const val INITIAL_FILES_PER_GROUP = 30
@@ -489,7 +535,8 @@ private fun PidoScreen(
     progressFraction: Float, progressCurrent: Int, progressTotal: Int, progressStage: String,
     hasAccess: Boolean, onScan: () -> Unit, onRequestAccess: () -> Unit,
     onBackgroundChange: (Boolean) -> Unit, onKeepChange: (MediaFile, Boolean) -> Unit,
-    onPlay: (MediaFile) -> Unit, onDeleteClick: (List<MediaFile>, String) -> Unit
+    onPlay: (MediaFile) -> Unit, onDeleteClick: (List<MediaFile>, String) -> Unit,
+    deleteProgress: DeleteProgress?, freedTotal: Long, freeSpace: Long
 ) {
     val context = LocalContext.current
     var filter by rememberSaveable { mutableStateOf(MediaFilter.ALL) }
@@ -517,23 +564,32 @@ private fun PidoScreen(
     val editedScreenshots = groupsResult?.editedScreenshots.orEmpty()
     val hiddenUris = remember(hiddenMedia) { hiddenMedia.mapTo(HashSet()) { it.uri } }
     fun sourceOf(file: MediaFile) = GalleryHelper.sourceOf(file, inGallery = file.uri !in hiddenUris)
-    val groups = remember(allGroups, filter) {
+    val noteUris = remember(media) { media.orEmpty().filter { GalleryHelper.isNote(it) }.mapTo(HashSet()) { it.uri } }
+    fun isNoteGroup(group: MediaGroup) = group.files.all { it.uri in noteUris }
+    val groups = remember(allGroups, filter, noteUris) {
         allGroups?.filter { group ->
+            // Le note (Samsung Notes, Keep, …) hanno una categoria a parte e non compaiono nelle altre.
+            val note = isNoteGroup(group)
             when (filter) {
-                MediaFilter.ALL -> true
-                MediaFilter.PHOTOS -> group.kind == "image" && group.type != GroupType.SCREENSHOTS
-                MediaFilter.SCREENSHOTS -> group.type == GroupType.SCREENSHOTS
-                MediaFilter.VIDEOS -> group.kind == "video"
-                MediaFilter.AUDIO -> group.kind == "audio"
-                MediaFilter.DOCUMENTS -> group.kind == "document"
-                MediaFilter.OTHER -> group.kind == "file"
+                MediaFilter.ALL -> !note
+                MediaFilter.NOTES -> note
+                MediaFilter.PHOTOS -> !note && group.kind == "image" && group.type != GroupType.SCREENSHOTS
+                MediaFilter.SCREENSHOTS -> !note && group.type == GroupType.SCREENSHOTS
+                MediaFilter.VIDEOS -> !note && group.kind == "video"
+                MediaFilter.AUDIO -> !note && group.kind == "audio"
+                MediaFilter.DOCUMENTS -> !note && group.kind == "document"
+                MediaFilter.OTHER -> !note && group.kind == "file"
             }
         }
     }
     // Scaglioni uno sotto l'altro nella stessa pagina. Negli screenshot ogni scaglione è un
-    // gruppo di 30 screenshot; altrove 30 gruppi.
+    // gruppo di 30 screenshot; altrove 30 gruppi. Gli scaglioni sono stabili: dopo
+    // un'eliminazione i gruppi dello scaglione successivo non scalano in quello appena verificato.
     val batchSize = if (filter == MediaFilter.SCREENSHOTS) 1 else GROUPS_PER_BATCH
-    val batches = remember(groups, batchSize) { groups.orEmpty().chunked(batchSize) }
+    val batchers = remember { HashMap<MediaFilter, StableBatcher<String>>() }
+    val batches = remember(groups, batchSize, filter) {
+        batchers.getOrPut(filter) { StableBatcher() }.split(groups.orEmpty(), batchSize) { it.id }
+    }
     val keepers = remember(groups, photoStats, socialUris) {
         groups.orEmpty().associate { it.id to pickKeeper(it, photoStats, socialUris) }
     }
@@ -544,9 +600,10 @@ private fun PidoScreen(
             else -> file.uri !in socialUris && (group.keepAllByDefault || file.uri == keepers[group.id])
         }
     val candidatesByBatch = remember(batches, keepFlags, keepers) {
-        batches.map { batch -> batch.flatMap { group -> group.files.filterNot { isKept(group, it) } } }
+        batches.associate { batch -> batch.number to batch.items.flatMap { group -> group.files.filterNot { isKept(group, it) } }.distinctBy { it.uri } }
     }
-    val totalCandidates = candidatesByBatch.sumOf { it.size }
+    val allCandidates = remember(candidatesByBatch) { candidatesByBatch.values.flatten().distinctBy { it.uri } }
+    val totalCandidates = allCandidates.size
     val hasSimilarPhotos = remember(allGroups) { allGroups.orEmpty().any { it.type == GroupType.SIMILAR_PHOTO } }
 
     val listState = rememberLazyListState()
@@ -555,11 +612,12 @@ private fun PidoScreen(
         derivedStateOf {
             listState.layoutInfo.visibleItemsInfo.firstNotNullOfOrNull { info ->
                 (info.key as? String)?.split('-')?.getOrNull(1)?.toIntOrNull()
-            } ?: 0
+            }
         }
     }
-    val currentBatchIndex = visibleBatch.coerceIn(0, (batches.size - 1).coerceAtLeast(0))
-    val batchCandidates = candidatesByBatch.getOrNull(currentBatchIndex).orEmpty()
+    val currentBatch = batches.firstOrNull { it.number == visibleBatch } ?: batches.firstOrNull()
+    val batchCandidates = currentBatch?.let { candidatesByBatch[it.number] }.orEmpty()
+    val categoryName = FILTER_LABELS.first { it.first == filter }.second
 
     // Analisi delle foto simili, nell'ordine in cui compaiono scorrendo.
     var analysisProgress by remember { mutableStateOf<Pair<Int, Int>?>(null) }
@@ -576,26 +634,61 @@ private fun PidoScreen(
 
     var visibleCounts by remember { mutableStateOf(emptyMap<String, Int>()) }
     var viewer by remember { mutableStateOf<Pair<MediaGroup, Int>?>(null) }
-    // Griglia dei file fuori galleria: tutti partono spuntati per l'eliminazione.
+    // Griglia dei file fuori galleria: tutti partono spuntati per l'eliminazione. Mostra la
+    // categoria scelta; le note stanno solo nella categoria "Note".
     var showHiddenGrid by rememberSaveable { mutableStateOf(false) }
     var hiddenViewer by remember { mutableStateOf<Int?>(null) }
     val hiddenActions = remember { mutableStateMapOf<String, HiddenAction>() }
     fun hiddenActionOf(file: MediaFile) = hiddenActions[file.uri] ?: HiddenAction.DELETE
+    val hiddenInCategory = remember(hiddenMedia, filter) {
+        hiddenMedia.filter { file ->
+            val note = GalleryHelper.isNote(file)
+            when (filter) {
+                MediaFilter.ALL -> !note
+                MediaFilter.NOTES -> note
+                MediaFilter.PHOTOS -> !note && file.kind == "image" && !isScreenshot(file)
+                MediaFilter.SCREENSHOTS -> !note && isScreenshot(file)
+                MediaFilter.VIDEOS -> !note && file.kind == "video"
+                else -> false
+            }
+        }
+    }
+    val hiddenBatchers = remember { HashMap<MediaFilter, StableBatcher<String>>() }
+    val hiddenBatches = remember(hiddenInCategory, filter) {
+        hiddenBatchers.getOrPut(filter) { StableBatcher() }.split(hiddenInCategory, HIDDEN_PER_BATCH) { it.uri }
+    }
 
     Scaffold(containerColor = Paper, bottomBar = {
         Surface(color = Color.White, shadowElevation = 12.dp) {
-            Button(
-                onClick = { onDeleteClick(batchCandidates, if (batches.size > 1) "Scaglione ${currentBatchIndex + 1}" else "Tutti i gruppi") },
-                enabled = batchCandidates.isNotEmpty(),
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp).height(54.dp),
-                shape = RoundedCornerShape(16.dp)
-            ) {
-                Icon(Icons.Default.DeleteOutline, contentDescription = null)
-                Text(
-                    if (batches.size > 1) "  Elimina scaglione ${currentBatchIndex + 1}: ${batchCandidates.size} file"
-                    else "  Rivedi ed elimina ${batchCandidates.size}",
-                    fontWeight = FontWeight.SemiBold
-                )
+            Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp)) {
+                FreedSpaceBar(deleteProgress, freedTotal, freeSpace)
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.padding(top = 8.dp)) {
+                    Button(
+                        onClick = { onDeleteClick(batchCandidates, if (batches.size > 1) "Scaglione ${currentBatch?.number}" else "Categoria $categoryName") },
+                        enabled = batchCandidates.isNotEmpty() && deleteProgress?.finished != false,
+                        modifier = Modifier.weight(1f).height(56.dp),
+                        shape = RoundedCornerShape(16.dp),
+                        contentPadding = PaddingValues(horizontal = 8.dp)
+                    ) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Text(if (batches.size > 1) "Scaglione ${currentBatch?.number}: ${batchCandidates.size}" else "Elimina ${batchCandidates.size}", fontWeight = FontWeight.SemiBold, maxLines = 1)
+                            Text(formatSize(batchCandidates.sumOf { it.sizeBytes }), style = MaterialTheme.typography.labelSmall, maxLines = 1)
+                        }
+                    }
+                    Button(
+                        onClick = { onDeleteClick(allCandidates, "Tutti gli spuntati della categoria $categoryName") },
+                        enabled = allCandidates.isNotEmpty() && deleteProgress?.finished != false,
+                        colors = ButtonDefaults.buttonColors(containerColor = DeleteRed, contentColor = Color.White),
+                        modifier = Modifier.weight(1f).height(56.dp),
+                        shape = RoundedCornerShape(16.dp),
+                        contentPadding = PaddingValues(horizontal = 8.dp)
+                    ) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Text("Tutti · $categoryName: $totalCandidates", fontWeight = FontWeight.SemiBold, maxLines = 1)
+                            Text(formatSize(allCandidates.sumOf { it.sizeBytes }), style = MaterialTheme.typography.labelSmall, maxLines = 1)
+                        }
+                    }
+                }
             }
         }
     }) { padding ->
@@ -652,21 +745,22 @@ private fun PidoScreen(
                         Switch(checked = backgroundEnabled, onCheckedChange = onBackgroundChange)
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth().padding(top = 8.dp).horizontalScroll(rememberScrollState())) {
-                        listOf(
-                            MediaFilter.ALL to "Tutti", MediaFilter.PHOTOS to "Foto", MediaFilter.SCREENSHOTS to "Screenshot", MediaFilter.VIDEOS to "Video",
-                            MediaFilter.AUDIO to "Audio", MediaFilter.DOCUMENTS to "Documenti", MediaFilter.OTHER to "Altri file"
-                        ).forEach { (value, label) ->
+                        FILTER_LABELS.forEach { (value, label) ->
                             FilterChip(selected = filter == value, onClick = { filter = value }, label = { Text(label) })
                         }
                     }
-                    if (hiddenMedia.isNotEmpty()) {
+                    if (hiddenInCategory.isNotEmpty()) {
                         Card(colors = CardDefaults.cardColors(containerColor = Color.White), shape = RoundedCornerShape(18.dp), modifier = Modifier.padding(top = 12.dp)) {
                             Column(Modifier.fillMaxWidth().padding(16.dp)) {
-                                Text("${hiddenMedia.size} foto e video non sono in galleria", fontWeight = FontWeight.SemiBold)
+                                Text(
+                                    if (filter == MediaFilter.NOTES) "${hiddenInCategory.size} immagini delle note non sono in galleria"
+                                    else "${hiddenInCategory.size} foto e video non sono in galleria",
+                                    fontWeight = FontWeight.SemiBold
+                                )
                                 Text("Stanno in cartelle nascoste o escluse dalla galleria. In “Rivedi” sono in griglia, a scaglioni da 30, già spuntati per l’eliminazione: un tocco toglie la spunta, due tocchi li segnano da spostare nell’album “${GalleryHelper.SAVED_ALBUM}”.", color = Muted, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 4.dp))
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 8.dp)) {
                                     OutlinedButton(onClick = { showHiddenGrid = true }) { Text("Rivedi") }
-                                    Button(onClick = { onMoveHidden(hiddenMedia, "Tutti i file fuori galleria") }) { Text("Metti tutto in galleria") }
+                                    Button(onClick = { onMoveHidden(hiddenInCategory, "Tutti i file fuori galleria ($categoryName)") }) { Text("Metti tutto in galleria") }
                                 }
                             }
                         }
@@ -684,7 +778,7 @@ private fun PidoScreen(
                     val summary = when {
                         media == null -> "Caricamento del catalogo…"
                         groups == null -> "Ricerca dei duplicati tra ${media.size} file…"
-                        batches.size > 1 -> "${groups.size} gruppi simili in ${batches.size} scaglioni · $totalCandidates candidati in tutto"
+                        batches.size > 1 -> "${groups.size} gruppi simili in ${batches.size} scaglioni · $totalCandidates candidati in tutto (${formatSize(allCandidates.sumOf { it.sizeBytes })})"
                         else -> "${groups.size} gruppi simili · $totalCandidates candidati in tutto"
                     }
                     Text(summary, color = Muted, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 7.dp))
@@ -723,21 +817,21 @@ private fun PidoScreen(
                         Text(if (media.isEmpty()) "Nessun file indicizzato. Concedi l’accesso e avvia una scansione." else "Non ci sono gruppi di duplicati in questa categoria.", modifier = Modifier.padding(20.dp), color = Muted)
                     }
                 }
-                else -> batches.forEachIndexed { batchIndex, batch ->
+                else -> batches.forEachIndexed { position, batch ->
+                    val batchIndex = batch.number
                     if (batches.size > 1) {
                         item(key = "b-$batchIndex", contentType = "batch-header") {
-                            val first = batchIndex * batchSize + 1
+                            val checked = candidatesByBatch[batchIndex].orEmpty()
                             BatchHeader(
-                                index = batchIndex,
-                                count = batches.size,
-                                firstGroup = first,
-                                lastGroup = first + batch.size - 1,
-                                totalGroups = groups.size,
-                                candidates = candidatesByBatch.getOrNull(batchIndex)?.size ?: 0
+                                number = batchIndex,
+                                first = position == 0,
+                                groupCount = batch.items.size,
+                                candidates = checked.size,
+                                candidateBytes = checked.sumOf { it.sizeBytes }
                             )
                         }
                     }
-                    batch.forEach { group ->
+                    batch.items.forEach { group ->
                         // Ogni file è un elemento separato della LazyColumn: anche un gruppo con migliaia
                         // di file viene disegnato solo per la parte visibile sullo schermo.
                         val shown = minOf(group.files.size, visibleCounts[group.id] ?: INITIAL_FILES_PER_GROUP)
@@ -795,7 +889,12 @@ private fun PidoScreen(
     }
     if (showHiddenGrid) {
         HiddenMediaGrid(
-            files = hiddenMedia,
+            title = if (filter == MediaFilter.NOTES) "immagini delle note fuori galleria" else "foto e video fuori galleria · $categoryName",
+            files = hiddenInCategory,
+            batches = hiddenBatches,
+            deleteProgress = deleteProgress,
+            freedTotal = freedTotal,
+            freeSpace = freeSpace,
             actionOf = ::hiddenActionOf,
             // Un tocco: toglie (o rimette) la spunta di eliminazione.
             onTap = { file ->
@@ -813,7 +912,7 @@ private fun PidoScreen(
     }
     hiddenViewer?.let { start ->
         MediaViewer(
-            files = hiddenMedia,
+            files = hiddenInCategory,
             startIndex = start,
             isKept = { hiddenActionOf(it) != HiddenAction.DELETE },
             isSuggested = { false },
@@ -825,16 +924,48 @@ private fun PidoScreen(
 }
 
 @Composable
-private fun BatchHeader(index: Int, count: Int, firstGroup: Int, lastGroup: Int, totalGroups: Int, candidates: Int) {
+private fun BatchHeader(number: Int, first: Boolean, groupCount: Int, candidates: Int, candidateBytes: Long) {
     Card(
         colors = CardDefaults.cardColors(containerColor = Color(0xFFE8EEE8)),
         shape = RoundedCornerShape(16.dp),
-        modifier = Modifier.fillMaxWidth().padding(top = if (index == 0) 0.dp else 10.dp, bottom = 12.dp)
+        modifier = Modifier.fillMaxWidth().padding(top = if (first) 0.dp else 10.dp, bottom = 12.dp)
     ) {
         Column(Modifier.fillMaxWidth().padding(12.dp)) {
-            Text("Scaglione ${index + 1} di $count", fontWeight = FontWeight.Bold)
-            Text("Gruppi $firstGroup–$lastGroup di $totalGroups · $candidates file spuntati per l’eliminazione", color = Muted, style = MaterialTheme.typography.bodySmall)
+            Text("Scaglione $number", fontWeight = FontWeight.Bold)
+            Text(
+                "${if (groupCount == 1) "1 gruppo" else "$groupCount gruppi"} · $candidates file spuntati per l’eliminazione (${formatSize(candidateBytes)})",
+                color = Muted, style = MaterialTheme.typography.bodySmall
+            )
         }
+    }
+}
+
+/**
+ * Memoria liberata in tempo reale: durante un'eliminazione mostra l'avanzamento e i byte già
+ * liberati; altrimenti il totale liberato con l'app e lo spazio libero del telefono.
+ */
+@Composable
+internal fun FreedSpaceBar(progress: DeleteProgress?, freedTotal: Long, freeSpace: Long) {
+    Column(Modifier.fillMaxWidth()) {
+        if (progress != null && !progress.finished) {
+            LinearProgressIndicator(
+                progress = { if (progress.total == 0) 0f else progress.done.toFloat() / progress.total },
+                modifier = Modifier.fillMaxWidth(), color = DeleteRed, trackColor = Color(0xFFF3D6D6)
+            )
+            Text(
+                "Eliminazione ${progress.done} di ${progress.total} · liberati ${formatSize(progress.freedBytes)}",
+                fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 4.dp)
+            )
+        } else if (progress != null) {
+            Text(
+                "Ultima eliminazione: ${progress.done} file · liberati ${formatSize(progress.freedBytes)}",
+                fontWeight = FontWeight.SemiBold, color = Sage, style = MaterialTheme.typography.bodySmall
+            )
+        }
+        Text(
+            "Memoria liberata in totale: ${formatSize(freedTotal)}${if (freeSpace > 0) " · spazio libero: ${formatSize(freeSpace)}" else ""}",
+            color = Muted, style = MaterialTheme.typography.bodySmall
+        )
     }
 }
 
@@ -930,6 +1061,7 @@ private fun SourceBadge(source: GalleryHelper.Source, modifier: Modifier = Modif
         GalleryHelper.SourceKind.CAMERA -> Color(0xFFE1ECFA) to Color(0xFF1F4E8C)
         GalleryHelper.SourceKind.GALLERY -> Color(0xFFE8EEE8) to Sage
         GalleryHelper.SourceKind.DOWNLOAD -> Color(0xFFFFF0D6) to Color(0xFF8A5A00)
+        GalleryHelper.SourceKind.NOTES -> Color(0xFFFFF6C8) to Color(0xFF7A6200)
         GalleryHelper.SourceKind.OTHER -> Color(0xFFEDEDE8) to Muted
     }
     Surface(color = background, shape = RoundedCornerShape(6.dp), modifier = modifier) {
@@ -978,7 +1110,7 @@ private fun GroupFooter(hidden: Int, checkedCount: Int, onShowMore: () -> Unit, 
 }
 
 
-private fun formatSize(bytes: Long): String = when {
+internal fun formatSize(bytes: Long): String = when {
     bytes >= 1024L * 1024L * 1024L -> String.format(Locale.ITALY, "%.1f GB", bytes / (1024.0 * 1024.0 * 1024.0))
     bytes >= 1024L * 1024L -> String.format(Locale.ITALY, "%.1f MB", bytes / (1024.0 * 1024.0))
     bytes >= 1024L -> String.format(Locale.ITALY, "%.0f KB", bytes / 1024.0)

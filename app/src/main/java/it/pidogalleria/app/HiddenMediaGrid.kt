@@ -18,7 +18,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.itemsIndexed
+import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -32,6 +32,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -73,7 +74,12 @@ private val GridMuted = Color(0xFF6D746D)
  */
 @Composable
 internal fun HiddenMediaGrid(
+    title: String,
     files: List<MediaFile>,
+    batches: List<Batch<MediaFile>>,
+    deleteProgress: DeleteProgress?,
+    freedTotal: Long,
+    freeSpace: Long,
     actionOf: (MediaFile) -> HiddenAction,
     onTap: (MediaFile) -> Unit,
     onDoubleTap: (MediaFile) -> Unit,
@@ -83,23 +89,24 @@ internal fun HiddenMediaGrid(
     onDismiss: () -> Unit
 ) {
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        val batches = remember(files) { files.chunked(HIDDEN_PER_BATCH) }
+        val indexOfUri = remember(files) { files.withIndex().associate { (index, file) -> file.uri to index } }
         val gridState = rememberLazyGridState()
         // Scaglione visibile: dedotto dalla chiave del primo elemento sullo schermo ("h-3", "t-3-…").
         val visibleBatch by remember {
             derivedStateOf {
                 gridState.layoutInfo.visibleItemsInfo.firstNotNullOfOrNull { info ->
                     (info.key as? String)?.split('-')?.getOrNull(1)?.toIntOrNull()
-                } ?: 0
+                }
             }
         }
-        val currentBatch = visibleBatch.coerceIn(0, (batches.size - 1).coerceAtLeast(0))
-        val batchFiles = batches.getOrNull(currentBatch).orEmpty()
+        val currentBatch = batches.firstOrNull { it.number == visibleBatch } ?: batches.firstOrNull()
+        val batchFiles = currentBatch?.items.orEmpty()
         val toDelete = batchFiles.filter { actionOf(it) == HiddenAction.DELETE }
         val toMove = batchFiles.filter { actionOf(it) == HiddenAction.MOVE }
-        val totalDelete = files.count { actionOf(it) == HiddenAction.DELETE }
-        val totalMove = files.count { actionOf(it) == HiddenAction.MOVE }
-        val scopeLabel = if (batches.size > 1) "Scaglione ${currentBatch + 1} fuori galleria" else "Foto e video fuori galleria"
+        val allDelete = files.filter { actionOf(it) == HiddenAction.DELETE }
+        val allMove = files.filter { actionOf(it) == HiddenAction.MOVE }
+        val busy = deleteProgress?.finished == false
+        val scopeLabel = if (batches.size > 1) "Scaglione ${currentBatch?.number} fuori galleria" else "Foto e video fuori galleria"
 
         Surface(color = GridPaper, modifier = Modifier.fillMaxSize()) {
             Column(Modifier.fillMaxSize()) {
@@ -108,8 +115,11 @@ internal fun HiddenMediaGrid(
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             IconButton(onClick = onDismiss) { Icon(Icons.Default.Close, contentDescription = "Chiudi") }
                             Column(Modifier.weight(1f)) {
-                                Text("${files.size} foto e video fuori galleria", fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                Text("$totalDelete da eliminare · $totalMove da spostare in galleria", color = GridMuted, style = MaterialTheme.typography.bodySmall)
+                                Text("${files.size} $title", fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(
+                                    "${allDelete.size} da eliminare (${formatSize(allDelete.sumOf { it.sizeBytes })}) · ${allMove.size} da spostare in galleria",
+                                    color = GridMuted, style = MaterialTheme.typography.bodySmall
+                                )
                             }
                         }
                         Text(
@@ -126,29 +136,29 @@ internal fun HiddenMediaGrid(
                 ) {
                     if (files.isEmpty()) {
                         item(key = "empty", span = { GridItemSpan(maxLineSpan) }) {
-                            Text("Nessuna foto o video fuori galleria.", color = GridMuted, modifier = Modifier.padding(20.dp))
+                            Text("Nessun file fuori galleria in questa categoria.", color = GridMuted, modifier = Modifier.padding(20.dp))
                         }
                     }
-                    batches.forEachIndexed { batchIndex, batch ->
-                        item(key = "h-$batchIndex", span = { GridItemSpan(maxLineSpan) }, contentType = "batch-header") {
-                            val from = batchIndex * HIDDEN_PER_BATCH + 1
-                            val marked = batch.count { actionOf(it) == HiddenAction.DELETE }
-                            val moving = batch.count { actionOf(it) == HiddenAction.MOVE }
-                            Column(Modifier.fillMaxWidth().padding(start = 4.dp, end = 4.dp, top = if (batchIndex == 0) 4.dp else 22.dp, bottom = 6.dp)) {
-                                Text("Scaglione ${batchIndex + 1} di ${batches.size}", fontWeight = FontWeight.Bold)
+                    batches.forEachIndexed { position, batch ->
+                        val number = batch.number
+                        item(key = "h-$number", span = { GridItemSpan(maxLineSpan) }, contentType = "batch-header") {
+                            val marked = batch.items.filter { actionOf(it) == HiddenAction.DELETE }
+                            val moving = batch.items.count { actionOf(it) == HiddenAction.MOVE }
+                            Column(Modifier.fillMaxWidth().padding(start = 4.dp, end = 4.dp, top = if (position == 0) 4.dp else 22.dp, bottom = 6.dp)) {
+                                Text("Scaglione $number", fontWeight = FontWeight.Bold)
                                 Text(
-                                    "File $from–${from + batch.size - 1} · $marked da eliminare · $moving in galleria",
+                                    "${batch.items.size} file · ${marked.size} da eliminare (${formatSize(marked.sumOf { it.sizeBytes })}) · $moving in galleria",
                                     color = GridMuted, style = MaterialTheme.typography.bodySmall
                                 )
                             }
                         }
-                        itemsIndexed(batch, key = { _, file -> "t-$batchIndex-${file.uri}" }, contentType = { _, _ -> "tile" }) { index, file ->
+                        items(batch.items, key = { file -> "t-$number-${file.uri}" }, contentType = { "tile" }) { file ->
                             HiddenTile(
                                 file = file,
                                 action = actionOf(file),
                                 onTap = { onTap(file) },
                                 onDoubleTap = { onDoubleTap(file) },
-                                onLongPress = { onOpen(batchIndex * HIDDEN_PER_BATCH + index) }
+                                onLongPress = { onOpen(indexOfUri[file.uri] ?: 0) }
                             )
                         }
                     }
@@ -156,20 +166,21 @@ internal fun HiddenMediaGrid(
                 }
                 Surface(color = Color.White, shadowElevation = 12.dp) {
                     Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp)) {
+                        FreedSpaceBar(deleteProgress, freedTotal, freeSpace)
                         if (batches.size > 1) {
                             Text(
-                                "Scaglione ${currentBatch + 1} di ${batches.size}: ${toDelete.size} da eliminare, ${toMove.size} da spostare",
-                                color = GridMuted, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(bottom = 6.dp)
+                                "Scaglione ${currentBatch?.number}: ${toDelete.size} da eliminare (${formatSize(toDelete.sumOf { it.sizeBytes })}), ${toMove.size} da spostare",
+                                color = GridMuted, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 4.dp)
                             )
                         }
-                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.padding(top = 6.dp)) {
                             Button(
                                 onClick = { onDelete(toDelete, scopeLabel) },
-                                enabled = toDelete.isNotEmpty(),
+                                enabled = toDelete.isNotEmpty() && !busy,
                                 colors = ButtonDefaults.buttonColors(containerColor = DeleteRed, contentColor = Color.White),
                                 shape = RoundedCornerShape(14.dp),
                                 contentPadding = PaddingValues(horizontal = 10.dp),
-                                modifier = Modifier.weight(1f).height(50.dp)
+                                modifier = Modifier.weight(1f).height(48.dp)
                             ) {
                                 Icon(Icons.Default.DeleteOutline, contentDescription = null)
                                 Text(" Elimina ${toDelete.size}", fontWeight = FontWeight.SemiBold, maxLines = 1)
@@ -180,11 +191,28 @@ internal fun HiddenMediaGrid(
                                 colors = ButtonDefaults.buttonColors(containerColor = GridSage, contentColor = Color.White),
                                 shape = RoundedCornerShape(14.dp),
                                 contentPadding = PaddingValues(horizontal = 10.dp),
-                                modifier = Modifier.weight(1f).height(50.dp)
+                                modifier = Modifier.weight(1f).height(48.dp)
                             ) {
                                 Icon(Icons.Default.PhotoLibrary, contentDescription = null)
                                 Text(" In galleria ${toMove.size}", fontWeight = FontWeight.SemiBold, maxLines = 1)
                             }
+                        }
+                        // Tutti gli spuntati della categoria, in tutti gli scaglioni.
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.padding(top = 6.dp)) {
+                            OutlinedButton(
+                                onClick = { onDelete(allDelete, "Tutti gli spuntati fuori galleria") },
+                                enabled = allDelete.isNotEmpty() && !busy,
+                                shape = RoundedCornerShape(14.dp),
+                                contentPadding = PaddingValues(horizontal = 8.dp),
+                                modifier = Modifier.weight(1f).height(44.dp)
+                            ) { Text("Elimina tutti: ${allDelete.size}", color = DeleteRed, fontWeight = FontWeight.SemiBold, maxLines = 1) }
+                            OutlinedButton(
+                                onClick = { onMove(allMove, "Tutti i segnati fuori galleria") },
+                                enabled = allMove.isNotEmpty(),
+                                shape = RoundedCornerShape(14.dp),
+                                contentPadding = PaddingValues(horizontal = 8.dp),
+                                modifier = Modifier.weight(1f).height(44.dp)
+                            ) { Text("Sposta tutti: ${allMove.size}", color = GridSage, fontWeight = FontWeight.SemiBold, maxLines = 1) }
                         }
                     }
                 }
