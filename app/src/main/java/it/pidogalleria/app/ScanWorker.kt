@@ -22,6 +22,8 @@ class ScanWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
                 return Result.failure()
             }
             runCatching { setForeground(Notifications.progressInfo(applicationContext, "Scansione locale dei file in corso")) }
+            // Durante la scansione non si spostano file: l'analisi delle immagini riparte dopo.
+            SensitiveWorker.cancel(applicationContext)
             val db = AppDatabase.get(applicationContext)
             val previous = db.mediaDao().getAll().associateBy { it.uri }
             val token = System.currentTimeMillis()
@@ -59,6 +61,8 @@ class ScanWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
                 .apply()
             if (groups != null) Notifications.comparisonDone(applicationContext, groups)
             else GroupsWorker.enqueue(applicationContext)
+            // Poi la ricerca delle immagini sensibili (password, account, documenti).
+            SensitiveWorker.enqueue(applicationContext)
             Result.success(workDataOf("count" to found.size))
         } catch (e: SecurityException) {
             prefs.edit().putBoolean("running", false).putString("last_error", "Accesso ai file non disponibile: ${e.message ?: "permesso mancante"}").apply()

@@ -13,8 +13,8 @@ android {
         applicationId = "it.pidogalleria.app"
         minSdk = 30
         targetSdk = 35
-        versionCode = 5
-        versionName = "1.4.0"
+        versionCode = 6
+        versionName = "1.5.0"
     }
 
     // Firma della versione release: se nei segreti di GitHub c'è una chiave (RELEASE_KEYSTORE_*)
@@ -68,6 +68,9 @@ dependencies {
     implementation("io.coil-kt:coil-compose:2.7.0")
     implementation("io.coil-kt:coil-video:2.7.0")
     implementation("com.google.mlkit:face-detection:16.1.7")
+    // Lettura del testo per le immagini sensibili: il modello arriva da Google Play Services,
+    // così l'app non cresce di peso.
+    implementation("com.google.android.gms:play-services-mlkit-text-recognition:19.0.1")
     implementation("androidx.exifinterface:exifinterface:1.3.7")
     debugImplementation("androidx.compose.ui:ui-tooling")
 }

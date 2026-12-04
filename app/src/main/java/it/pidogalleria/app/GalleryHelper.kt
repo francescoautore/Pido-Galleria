@@ -10,6 +10,8 @@ import java.util.Locale
 
 object GalleryHelper {
     const val SAVED_ALBUM = "Foto e video salvati"
+    /** Album in cui finiscono le immagini con password, dati di account e documenti. */
+    const val CHECK_ALBUM = "Controllare"
 
     private val HEX_NAME = Regex("^[0-9a-f]{32}\\.(mp4|mov|webm)$")
 
@@ -124,7 +126,7 @@ object GalleryHelper {
             val lower = path.lowercase(Locale.ROOT)
             val segments = lower.split('/')
             // I file appena spostati nell'album potrebbero non essere ancora indicizzati dalla galleria.
-            if (segments.contains(SAVED_ALBUM.lowercase(Locale.ROOT))) return@filter false
+            if (segments.contains(SAVED_ALBUM.lowercase(Locale.ROOT)) || segments.contains(CHECK_ALBUM.lowercase(Locale.ROOT))) return@filter false
             val junk = segments.any { it in JUNK_FOLDERS || it.startsWith(".trash") } ||
                 file.displayName.startsWith(".") ||
                 (file.kind == "image" && file.sizeBytes < 30 * 1024)
@@ -135,9 +137,12 @@ object GalleryHelper {
     data class MoveResult(val moved: List<Pair<MediaFile, File>>, val failed: Int)
 
     /** Sposta i file nell'album "Foto e video salvati" (Pictures) e li fa indicizzare dalla galleria. */
-    fun moveToSavedAlbum(context: Context, files: List<MediaFile>): MoveResult {
+    fun moveToSavedAlbum(context: Context, files: List<MediaFile>): MoveResult = moveToAlbum(context, files, SAVED_ALBUM)
+
+    /** Sposta i file in un album della cartella Immagini e li fa indicizzare dalla galleria. */
+    fun moveToAlbum(context: Context, files: List<MediaFile>, album: String): MoveResult {
         @Suppress("DEPRECATION")
-        val target = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES), SAVED_ALBUM)
+        val target = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES), album)
         if (!target.isDirectory && !target.mkdirs()) return MoveResult(emptyList(), files.size)
         val moved = ArrayList<Pair<MediaFile, File>>()
         var failed = 0
@@ -148,27 +153,63 @@ object GalleryHelper {
                 return@forEach
             }
             val destination = uniqueDestination(target, source.name)
-            val ok = try {
-                source.renameTo(destination) || run {
-                    source.inputStream().use { input -> destination.outputStream().use { input.copyTo(it) } }
-                    destination.setLastModified(source.lastModified())
-                    if (destination.length() == source.length() && source.delete()) {
-                        true
-                    } else {
-                        if (destination.length() != source.length()) destination.delete()
-                        false
-                    }
-                }
-            } catch (_: Exception) {
-                destination.delete()
-                false
-            }
-            if (ok) moved += item to destination else failed++
+            if (moveFile(source, destination)) moved += item to destination else failed++
         }
         if (moved.isNotEmpty()) {
-            MediaScannerConnection.scanFile(context, moved.map { it.second.absolutePath }.toTypedArray(), null, null)
+            MediaScannerConnection.scanFile(
+                context, (moved.map { it.second.absolutePath } + moved.mapNotNull { Uri.parse(it.first.uri).path }).toTypedArray(), null, null
+            )
         }
         return MoveResult(moved, failed)
+    }
+
+    /**
+     * Sposta i file e aggiorna subito catalogo e risultato del confronto, così non serve una
+     * nuova scansione. Usato sia dall'app sia dai lavori in background.
+     */
+    suspend fun moveAndRecord(context: Context, files: List<MediaFile>, album: String): MoveResult {
+        val result = moveToAlbum(context, files, album)
+        recordMoves(context, result.moved.associate { (item, destination) -> item.uri to destination })
+        return result
+    }
+
+    /** Rimette un file nella cartella da cui era stato spostato. Restituisce il nuovo file o null. */
+    suspend fun restore(context: Context, file: MediaFile, originalPath: String): File? {
+        val source = Uri.parse(file.uri).path?.let(::File) ?: return null
+        if (!source.isFile) return null
+        val original = File(originalPath)
+        val folder = original.parentFile ?: return null
+        if (!folder.isDirectory && !folder.mkdirs()) return null
+        val destination = if (original.exists()) uniqueDestination(folder, original.name) else original
+        if (!moveFile(source, destination)) return null
+        MediaScannerConnection.scanFile(context, arrayOf(destination.absolutePath, source.absolutePath), null, null)
+        recordMoves(context, mapOf(file.uri to destination))
+        return destination
+    }
+
+    private suspend fun recordMoves(context: Context, moves: Map<String, File>) {
+        if (moves.isEmpty()) return
+        val renamed = moves.mapValues { (_, destination) -> Uri.fromFile(destination).toString() to destination.name }
+        // Prima il risultato del confronto, poi il catalogo: così non serve rifare il confronto.
+        runCatching { GroupsStore.applyChanges(context, removed = emptySet(), renamed = renamed) }
+        val dao = AppDatabase.get(context).mediaDao()
+        renamed.forEach { (old, value) -> runCatching { dao.moveUri(old, value.first, value.second) } }
+    }
+
+    private fun moveFile(source: File, destination: File): Boolean = try {
+        source.renameTo(destination) || run {
+            source.inputStream().use { input -> destination.outputStream().use { input.copyTo(it) } }
+            destination.setLastModified(source.lastModified())
+            if (destination.length() == source.length() && source.delete()) {
+                true
+            } else {
+                if (destination.length() != source.length()) destination.delete()
+                false
+            }
+        }
+    } catch (_: Exception) {
+        destination.delete()
+        false
     }
 
     private fun uniqueDestination(folder: File, name: String): File {

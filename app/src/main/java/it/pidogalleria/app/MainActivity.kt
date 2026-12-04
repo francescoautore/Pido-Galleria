@@ -130,6 +130,10 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         db = AppDatabase.get(this)
         askNotificationPermissionOnce()
+        // Analisi delle immagini sensibili nuove (riprende da dove era rimasta).
+        if (MediaScanner.hasStorageAccess(this) && !getSharedPreferences("scan", MODE_PRIVATE).getBoolean("running", false)) {
+            SensitiveWorker.enqueue(this)
+        }
         freedTotal = getSharedPreferences("scan", MODE_PRIVATE).getLong("freed_total", 0L)
         // Miniature anche per i video (primo fotogramma).
         Coil.setImageLoader(ImageLoader.Builder(this).components { add(VideoFrameDecoder.Factory()) }.build())
@@ -162,6 +166,7 @@ class MainActivity : ComponentActivity() {
             var groupsStamp by remember { mutableStateOf(0L) }
             var groupsRunning by remember { mutableStateOf(false) }
             var freeSpace by remember { mutableStateOf(0L) }
+            var sensitiveStatus by remember { mutableStateOf(SensitiveStatus(false, 0, 0, "", 0L)) }
             val prefs = remember { getSharedPreferences("scan", MODE_PRIVATE) }
             var hasFullAccess by remember { mutableStateOf(MediaScanner.hasStorageAccess(this@MainActivity)) }
             var showAccessRationale by remember { mutableStateOf(false) }
@@ -177,6 +182,13 @@ class MainActivity : ComponentActivity() {
                     progressStage = prefs.getString("progress_stage", "Pronto") ?: "Pronto"
                     groupsStamp = prefs.getLong("groups_stamp", 0L)
                     groupsRunning = prefs.getBoolean("groups_running", false)
+                    sensitiveStatus = SensitiveStatus(
+                        running = prefs.getBoolean("sensitive_running", false),
+                        done = prefs.getInt("sensitive_done", 0),
+                        total = prefs.getInt("sensitive_total", 0),
+                        status = prefs.getString("sensitive_status", "") ?: "",
+                        stamp = prefs.getLong("sensitive_stamp", 0L)
+                    )
                     freeSpace = runCatching { StatFs(Environment.getExternalStorageDirectory().path).availableBytes }.getOrDefault(0L)
                     lastScanText = when {
                         error != null -> "Errore scansione: $error"
@@ -272,7 +284,8 @@ class MainActivity : ComponentActivity() {
                     onDeleteClick = { selected, scope -> pendingItems = selected; pendingScope = scope; showDeleteConfirm = true },
                     deleteProgress = deleteProgress,
                     freedTotal = freedTotal,
-                    freeSpace = freeSpace
+                    freeSpace = freeSpace,
+                    sensitiveStatus = sensitiveStatus
                 )
             }
             if (showDeleteConfirm) {
@@ -372,19 +385,7 @@ class MainActivity : ComponentActivity() {
         Toast.makeText(this, "Spostamento di ${files.size} file in “${GalleryHelper.SAVED_ALBUM}”…", Toast.LENGTH_SHORT).show()
         lifecycleScope.launch {
             val result = withContext(Dispatchers.IO) {
-                val result = GalleryHelper.moveToSavedAlbum(this@MainActivity, files)
-                // Prima il risultato del confronto, poi il catalogo: così non serve rifare il confronto.
-                runCatching {
-                    GroupsStore.applyChanges(
-                        this@MainActivity,
-                        removed = emptySet(),
-                        renamed = result.moved.associate { (item, destination) -> item.uri to (Uri.fromFile(destination).toString() to destination.name) }
-                    )
-                }
-                result.moved.forEach { (item, destination) ->
-                    runCatching { db.mediaDao().moveUri(item.uri, Uri.fromFile(destination).toString(), destination.name) }
-                }
-                result
+                GalleryHelper.moveAndRecord(this@MainActivity, files, GalleryHelper.SAVED_ALBUM)
             }
             val message = if (result.failed == 0) "${result.moved.size} file ora sono in galleria, album “${GalleryHelper.SAVED_ALBUM}”"
             else "${result.moved.size} spostati in galleria; ${result.failed} non spostati"
@@ -470,10 +471,10 @@ class MainActivity : ComponentActivity() {
 }
 
 
-private enum class MediaFilter { ALL, PHOTOS, SCREENSHOTS, VIDEOS, AUDIO, DOCUMENTS, NOTES, OTHER }
+private enum class MediaFilter { ALL, PHOTOS, SCREENSHOTS, SENSITIVE, VIDEOS, AUDIO, DOCUMENTS, NOTES, OTHER }
 
 private val FILTER_LABELS = listOf(
-    MediaFilter.ALL to "Tutti", MediaFilter.PHOTOS to "Foto", MediaFilter.SCREENSHOTS to "Screenshot", MediaFilter.VIDEOS to "Video",
+    MediaFilter.ALL to "Tutti", MediaFilter.PHOTOS to "Foto", MediaFilter.SCREENSHOTS to "Screenshot", MediaFilter.SENSITIVE to "Sensibili", MediaFilter.VIDEOS to "Video",
     MediaFilter.AUDIO to "Audio", MediaFilter.DOCUMENTS to "Documenti", MediaFilter.NOTES to "Note", MediaFilter.OTHER to "Altri file"
 )
 
@@ -536,7 +537,8 @@ private fun PidoScreen(
     hasAccess: Boolean, onScan: () -> Unit, onRequestAccess: () -> Unit,
     onBackgroundChange: (Boolean) -> Unit, onKeepChange: (MediaFile, Boolean) -> Unit,
     onPlay: (MediaFile) -> Unit, onDeleteClick: (List<MediaFile>, String) -> Unit,
-    deleteProgress: DeleteProgress?, freedTotal: Long, freeSpace: Long
+    deleteProgress: DeleteProgress?, freedTotal: Long, freeSpace: Long,
+    sensitiveStatus: SensitiveStatus
 ) {
     val context = LocalContext.current
     var filter by rememberSaveable { mutableStateOf(MediaFilter.ALL) }
@@ -579,6 +581,7 @@ private fun PidoScreen(
                 MediaFilter.AUDIO -> !note && group.kind == "audio"
                 MediaFilter.DOCUMENTS -> !note && group.kind == "document"
                 MediaFilter.OTHER -> !note && group.kind == "file"
+                MediaFilter.SENSITIVE -> false
             }
         }
     }
@@ -658,8 +661,22 @@ private fun PidoScreen(
         hiddenBatchers.getOrPut(filter) { StableBatcher() }.split(hiddenInCategory, HIDDEN_PER_BATCH) { it.uri }
     }
 
+    // Sezione "Sensibili".
+    val scope = rememberCoroutineScope()
+    val sensitiveData by produceState<SensitiveStore.Data?>(initialValue = null, sensitiveStatus.stamp) {
+        value = withContext(Dispatchers.IO) { SensitiveStore.load(context) }
+    }
+    val mediaByUri = remember(media) { media.orEmpty().associateBy { it.uri } }
+    val sensitiveFindings = remember(sensitiveData, mediaByUri) {
+        sensitiveData?.findings?.mapNotNull { finding -> mediaByUri[finding.uri]?.let { finding to it } }
+            ?.sortedByDescending { it.first.foundAt }
+    }
+    var showPasswords by remember { mutableStateOf(false) }
+    var showNoteWarning by remember { mutableStateOf(false) }
+    var sensitiveViewer by remember { mutableStateOf<MediaFile?>(null) }
+
     Scaffold(containerColor = Paper, bottomBar = {
-        Surface(color = Color.White, shadowElevation = 12.dp) {
+        if (filter != MediaFilter.SENSITIVE) Surface(color = Color.White, shadowElevation = 12.dp) {
             Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp)) {
                 FreedSpaceBar(deleteProgress, freedTotal, freeSpace)
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.padding(top = 8.dp)) {
@@ -796,6 +813,29 @@ private fun PidoScreen(
                 }
             }
             when {
+                filter == MediaFilter.SENSITIVE -> sensitiveItems(
+                    status = sensitiveStatus,
+                    findings = sensitiveFindings,
+                    showPasswords = showPasswords,
+                    onTogglePasswords = { showPasswords = !showPasswords },
+                    onAnalyze = { SensitiveWorker.enqueue(context) },
+                    onCreateNote = { showNoteWarning = true },
+                    onCopy = {
+                        val clipboard = context.getSystemService(android.content.ClipboardManager::class.java)
+                        val clip = android.content.ClipData.newPlainText("Account", SensitiveStore.noteText(sensitiveFindings.orEmpty().map { it.first }))
+                        // Android 13+: il contenuto copiato non viene mostrato nell'anteprima.
+                        clip.description.extras = android.os.PersistableBundle().apply { putBoolean("android.content.extra.IS_SENSITIVE", true) }
+                        clipboard?.setPrimaryClip(clip)
+                        Toast.makeText(context, "Account copiati", Toast.LENGTH_SHORT).show()
+                    },
+                    onOpen = { file -> sensitiveViewer = file },
+                    onDismiss = { finding, file ->
+                        scope.launch {
+                            val ok = withContext(Dispatchers.IO) { SensitiveStore.dismiss(context, finding, file) }
+                            Toast.makeText(context, if (ok) "Rimessa al suo posto" else "Impossibile rimetterla al suo posto", Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                )
                 media == null || groups == null -> item(key = "loading") {
                     Card(colors = CardDefaults.cardColors(containerColor = Color.White), shape = RoundedCornerShape(18.dp)) {
                         Row(Modifier.fillMaxWidth().padding(20.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -885,6 +925,43 @@ private fun PidoScreen(
             details = { "Fonte: ${sourceOf(it).label} · ${fileDetails(it, photoStats[it.uri]?.takeIf { s -> s.matches(it) })}" },
             onKeepChange = onKeepChange,
             onDismiss = { viewer = null }
+        )
+    }
+    if (showNoteWarning) {
+        AlertDialog(
+            onDismissRequest = { showNoteWarning = false },
+            title = { Text("Creare la nota con le password?") },
+            text = {
+                Text("Si apre la scelta dell’app di note (Samsung Notes, Keep, …) con tutti gli account già scritti: tocca Salva nell’app. Le password saranno in chiaro nella nota e, se l’app di note si sincronizza (Google, Samsung Cloud), anche nel cloud. Per tenerle al sicuro è meglio un gestore di password.")
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    showNoteWarning = false
+                    val text = SensitiveStore.noteText(sensitiveFindings.orEmpty().map { it.first })
+                    val send = Intent(Intent.ACTION_SEND).apply {
+                        type = "text/plain"
+                        putExtra(Intent.EXTRA_SUBJECT, "Account")
+                        putExtra(Intent.EXTRA_TITLE, "Account")
+                        putExtra(Intent.EXTRA_TEXT, text)
+                    }
+                    runCatching { context.startActivity(Intent.createChooser(send, "Salva la nota in…")) }
+                        .onFailure { Toast.makeText(context, "Nessuna app di note trovata", Toast.LENGTH_LONG).show() }
+                }) { Text("Crea nota") }
+            },
+            dismissButton = { TextButton(onClick = { showNoteWarning = false }) { Text("Annulla") } }
+        )
+    }
+    sensitiveViewer?.let { file ->
+        val files = sensitiveFindings.orEmpty().map { it.second }
+        MediaViewer(
+            files = files,
+            startIndex = files.indexOfFirst { it.uri == file.uri }.coerceAtLeast(0),
+            isKept = { true },
+            isSuggested = { false },
+            details = { f -> sensitiveFindings.orEmpty().firstOrNull { it.second.uri == f.uri }?.first?.let { "${it.category.label} · ${it.reasons.joinToString()}" } ?: "" },
+            onKeepChange = { _, _ -> },
+            onDismiss = { sensitiveViewer = null },
+            showKeep = false
         )
     }
     if (showHiddenGrid) {

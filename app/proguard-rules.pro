@@ -8,6 +8,8 @@
 # Worker creati da WorkManager per nome di classe.
 -keep class it.pidogalleria.app.ScanWorker { <init>(...); }
 -keep class it.pidogalleria.app.GroupsWorker { <init>(...); }
+-keep class it.pidogalleria.app.SensitiveWorker { <init>(...); }
+-keep enum it.pidogalleria.app.SensitiveDetector$Category { *; }
 
 # Stack trace leggibili in caso di errore.
 -keepattributes SourceFile,LineNumberTable

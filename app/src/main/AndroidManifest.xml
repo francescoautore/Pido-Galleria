@@ -12,6 +12,10 @@
         android:label="Pido Galleria"
         android:theme="@style/Theme.PidoGalleria"
         android:supportsRtl="true">
+        <!-- Modulo di lettura del testo (sul telefono) scaricato da Google Play Services. -->
+        <meta-data
+            android:name="com.google.mlkit.vision.DEPENDENCIES"
+            android:value="ocr" />
         <activity android:name=".MainActivity" android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />

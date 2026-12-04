@@ -65,6 +65,7 @@ internal object Notifications {
     private const val RESULT_CHANNEL = "pido-results"
     const val PROGRESS_ID = 4102
     private const val RESULT_ID = 4103
+    const val SENSITIVE_ID = 4104
 
     private fun channels(context: Context) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
@@ -102,7 +103,7 @@ internal object Notifications {
         show(context, "Confronto completato", text)
     }
 
-    fun show(context: Context, title: String, text: String) {
+    fun show(context: Context, title: String, text: String, id: Int = RESULT_ID) {
         channels(context)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
@@ -116,6 +117,6 @@ internal object Notifications {
             .setAutoCancel(true)
             .setPriority(NotificationCompat.PRIORITY_DEFAULT)
             .build()
-        runCatching { NotificationManagerCompat.from(context).notify(RESULT_ID, notification) }
+        runCatching { NotificationManagerCompat.from(context).notify(id, notification) }
     }
 }
