@@ -95,6 +95,8 @@ object GalleryHelper {
             if (path in indexed) return@filter false
             val lower = path.lowercase(Locale.ROOT)
             val segments = lower.split('/')
+            // I file appena spostati nell'album potrebbero non essere ancora indicizzati dalla galleria.
+            if (segments.contains(SAVED_ALBUM.lowercase(Locale.ROOT))) return@filter false
             val junk = segments.any { it in JUNK_FOLDERS || it.startsWith(".trash") } ||
                 file.displayName.startsWith(".") ||
                 (file.kind == "image" && file.sizeBytes < 30 * 1024)

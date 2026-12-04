@@ -1,15 +1,9 @@
 package it.pidogalleria.app
 
-import android.app.NotificationChannel
-import android.app.NotificationManager
 import android.content.Context
-import android.content.pm.ServiceInfo
-import android.os.Build
-import androidx.core.app.NotificationCompat
 import androidx.work.CoroutineWorker
 import androidx.work.ExistingPeriodicWorkPolicy
 import androidx.work.ExistingWorkPolicy
-import androidx.work.ForegroundInfo
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
@@ -27,7 +21,7 @@ class ScanWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
                 prefs.edit().putBoolean("running", false).putString("last_error", "Concedi l’accesso a tutti i file nelle Impostazioni").apply()
                 return Result.failure()
             }
-            setForeground(createForegroundInfo())
+            runCatching { setForeground(Notifications.progressInfo(applicationContext, "Scansione locale dei file in corso")) }
             val db = AppDatabase.get(applicationContext)
             val previous = db.mediaDao().getAll().associateBy { it.uri }
             val token = System.currentTimeMillis()
@@ -39,18 +33,32 @@ class ScanWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
                     .putString("progress_stage", stage)
                     .apply()
             }
+            // Un confronto avviato prima della scansione lavorerebbe su un catalogo vecchio.
+            GroupsWorker.cancel(applicationContext)
             db.mediaDao().upsertAll(found)
             db.mediaDao().deleteNotSeen(token)
             prefs.edit()
-                .putBoolean("running", false)
                 .putInt("last_count", found.size)
                 .putFloat("progress_fraction", 1f)
                 .putInt("progress_current", found.size)
                 .putInt("progress_total", found.size)
-                .putString("progress_stage", "Scansione completata")
+                .putString("progress_stage", "Ricerca dei duplicati tra ${found.size} file…")
+                .putBoolean("groups_running", true)
                 .putLong("last_scan", token)
                 .remove("last_error")
                 .apply()
+            // Il confronto prosegue qui, nello stesso lavoro in background: continua anche ad app
+            // chiusa e al termine arriva una notifica.
+            runCatching { setForeground(Notifications.progressInfo(applicationContext, "Ricerca dei duplicati tra ${found.size} file")) }
+            val groups = runCatching { GroupsStore.computeAndSave(applicationContext) }.getOrNull()
+            prefs.edit()
+                .putBoolean("running", false)
+                .putBoolean("groups_running", false)
+                .putLong("groups_stamp", System.currentTimeMillis())
+                .putString("progress_stage", "Scansione e confronto completati")
+                .apply()
+            if (groups != null) Notifications.comparisonDone(applicationContext, groups)
+            else GroupsWorker.enqueue(applicationContext)
             Result.success(workDataOf("count" to found.size))
         } catch (e: SecurityException) {
             prefs.edit().putBoolean("running", false).putString("last_error", "Accesso ai file non disponibile: ${e.message ?: "permesso mancante"}").apply()
@@ -61,27 +69,7 @@ class ScanWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
         }
     }
 
-    private fun createForegroundInfo(): ForegroundInfo {
-        val manager = applicationContext.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            manager.createNotificationChannel(
-                NotificationChannel(CHANNEL_ID, "Scansione Pido Galleria", NotificationManager.IMPORTANCE_LOW)
-            )
-        }
-        val notification = NotificationCompat.Builder(applicationContext, CHANNEL_ID)
-            .setSmallIcon(android.R.drawable.stat_notify_sync)
-            .setContentTitle("Pido Galleria")
-            .setContentText("Scansione locale dei file in corso")
-            .setOnlyAlertOnce(true)
-            .setOngoing(true)
-            .setPriority(NotificationCompat.PRIORITY_LOW)
-            .build()
-        return ForegroundInfo(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
-    }
-
     companion object {
-        private const val CHANNEL_ID = "pido-file-scan"
-        private const val NOTIFICATION_ID = 4102
         private const val PERIODIC_NAME = "pido-periodic-scan"
         private const val MANUAL_NAME = "pido-manual-scan"
 

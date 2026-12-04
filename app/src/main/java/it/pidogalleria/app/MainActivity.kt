@@ -1,6 +1,11 @@
 package it.pidogalleria.app
 
+import android.Manifest
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
 import android.media.MediaPlayer
 import android.net.Uri
 import android.os.Bundle
@@ -85,6 +90,9 @@ import kotlinx.coroutines.ensureActive
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.ui.platform.LocalContext
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
@@ -101,10 +109,22 @@ class MainActivity : ComponentActivity() {
     private lateinit var db: AppDatabase
     private var player: MediaPlayer? = null
     private var resumeHandler: (() -> Unit)? = null
+    private val notificationPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
+
+    /** Su Android 13+ serve il permesso per avvisare quando il confronto in background è finito. */
+    private fun askNotificationPermissionOnce() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) return
+        val prefs = getSharedPreferences("scan", MODE_PRIVATE)
+        if (prefs.getBoolean("notifications_asked", false)) return
+        prefs.edit().putBoolean("notifications_asked", true).apply()
+        notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         db = AppDatabase.get(this)
+        askNotificationPermissionOnce()
         // Miniature anche per i video (primo fotogramma).
         Coil.setImageLoader(ImageLoader.Builder(this).components { add(VideoFrameDecoder.Factory()) }.build())
         lifecycleScope.launch(Dispatchers.IO) { runCatching { db.photoStatsDao().deleteOrphans() } }
@@ -133,6 +153,8 @@ class MainActivity : ComponentActivity() {
             var progressCurrent by remember { mutableStateOf(0) }
             var progressTotal by remember { mutableStateOf(0) }
             var progressStage by remember { mutableStateOf("Pronto") }
+            var groupsStamp by remember { mutableStateOf(0L) }
+            var groupsRunning by remember { mutableStateOf(false) }
             val prefs = remember { getSharedPreferences("scan", MODE_PRIVATE) }
             var hasFullAccess by remember { mutableStateOf(MediaScanner.hasStorageAccess(this@MainActivity)) }
             var showAccessRationale by remember { mutableStateOf(false) }
@@ -146,6 +168,8 @@ class MainActivity : ComponentActivity() {
                     progressCurrent = prefs.getInt("progress_current", 0)
                     progressTotal = prefs.getInt("progress_total", 0)
                     progressStage = prefs.getString("progress_stage", "Pronto") ?: "Pronto"
+                    groupsStamp = prefs.getLong("groups_stamp", 0L)
+                    groupsRunning = prefs.getBoolean("groups_running", false)
                     lastScanText = when {
                         error != null -> "Errore scansione: $error"
                         time > 0L -> "Ultima scansione: ${java.text.SimpleDateFormat("dd/MM, HH:mm", Locale.ITALY).format(java.util.Date(time))} · ${prefs.getInt("last_count", 0)} file"
@@ -162,6 +186,8 @@ class MainActivity : ComponentActivity() {
                 }
             }
             var showMoveConfirm by remember { mutableStateOf(false) }
+            var pendingMove by remember { mutableStateOf(emptyList<MediaFile>()) }
+            var pendingMoveScope by remember { mutableStateOf("") }
             var pendingScope by remember { mutableStateOf("") }
             var backgroundEnabled by remember { mutableStateOf(prefs.getBoolean("background_enabled", false)) }
             var showDeleteConfirm by remember { mutableStateOf(false) }
@@ -210,7 +236,9 @@ class MainActivity : ComponentActivity() {
                     keepFlags = keepFlags,
                     photoStats = photoStats,
                     hiddenMedia = hiddenMedia,
-                    onMoveHiddenClick = { showMoveConfirm = true },
+                    onMoveHidden = { files, scope -> pendingMove = files; pendingMoveScope = scope; showMoveConfirm = true },
+                    groupsStamp = groupsStamp,
+                    groupsRunning = groupsRunning,
                     onAnalyzePhotos = { files, onProgress -> analyzePhotos(files, true, onProgress) },
                     scanning = scanning,
                     lastScanText = lastScanText,
@@ -254,11 +282,11 @@ class MainActivity : ComponentActivity() {
                 AlertDialog(
                     onDismissRequest = { showMoveConfirm = false },
                     title = { Text("Mettere in galleria?") },
-                    text = { Text("${hiddenMedia.size} foto e video non compaiono nella galleria perché stanno in cartelle nascoste. Verranno spostati nell’album “${GalleryHelper.SAVED_ALBUM}” (cartella Immagini) e diventeranno visibili. Le app che li avevano salvati non li troveranno più nella cartella originale.") },
+                    text = { Text("$pendingMoveScope: ${pendingMove.size} foto e video verranno spostati nell’album “${GalleryHelper.SAVED_ALBUM}” (cartella Immagini) e diventeranno visibili in galleria. Le app che li avevano salvati non li troveranno più nella cartella originale.") },
                     confirmButton = {
                         TextButton(onClick = {
                             showMoveConfirm = false
-                            moveToGallery(hiddenMedia)
+                            moveToGallery(pendingMove)
                         }) { Text("Sposta in galleria") }
                     },
                     dismissButton = { TextButton(onClick = { showMoveConfirm = false }) { Text("Annulla") } }
@@ -334,6 +362,14 @@ class MainActivity : ComponentActivity() {
         lifecycleScope.launch {
             val result = withContext(Dispatchers.IO) {
                 val result = GalleryHelper.moveToSavedAlbum(this@MainActivity, files)
+                // Prima il risultato del confronto, poi il catalogo: così non serve rifare il confronto.
+                runCatching {
+                    GroupsStore.applyChanges(
+                        this@MainActivity,
+                        removed = emptySet(),
+                        renamed = result.moved.associate { (item, destination) -> item.uri to (Uri.fromFile(destination).toString() to destination.name) }
+                    )
+                }
                 result.moved.forEach { (item, destination) ->
                     runCatching { db.mediaDao().moveUri(item.uri, Uri.fromFile(destination).toString(), destination.name) }
                 }
@@ -378,6 +414,7 @@ class MainActivity : ComponentActivity() {
                     val file = if (uri.scheme == "file" && path != null) File(path) else null
                     if (file != null && file.isFile && file.delete()) deleted += item.uri else failed++
                 }
+                runCatching { GroupsStore.applyChanges(this@MainActivity, removed = deleted.toSet()) }
                 deleted.chunked(500).forEach { db.mediaDao().deleteUris(it) }
                 deleted to failed
             }
@@ -394,29 +431,8 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-private enum class GroupType { EXACT, SIMILAR_PHOTO, SIMILAR_VIDEO, SIMILAR_AUDIO, SIMILAR_NAME, SOCIAL_VIDEOS, SCREENSHOTS }
 
-private data class MediaGroup(
-    val id: String,
-    val kind: String,
-    val label: String,
-    val files: List<MediaFile>,
-    val type: GroupType
-) {
-    val keepAllByDefault: Boolean get() = type == GroupType.SIMILAR_NAME
-    val largestUri: String? = files.maxByOrNull { it.sizeBytes }?.uri
-    val totalBytes: Long = files.sumOf { it.sizeBytes }
-}
 private enum class MediaFilter { ALL, PHOTOS, SCREENSHOTS, VIDEOS, AUDIO, DOCUMENTS, OTHER }
-
-private data class GroupsResult(
-    val groups: List<MediaGroup>,
-    val socialUris: Set<String>,
-    /** Screenshot modificati (frecce, scritte, ritagli): non vengono spuntati. */
-    val editedScreenshots: Set<String> = emptySet()
-)
-
-private const val SCREENSHOTS_PER_GROUP = 30
 
 private const val GROUPS_PER_BATCH = 30
 private const val INITIAL_FILES_PER_GROUP = 30
@@ -466,7 +482,8 @@ private fun fileDetails(file: MediaFile, stats: PhotoStats?): String = buildStri
 @Composable
 private fun PidoScreen(
     media: List<MediaFile>?, keepFlags: Map<String, Boolean>, photoStats: Map<String, PhotoStats>,
-    hiddenMedia: List<MediaFile>, onMoveHiddenClick: () -> Unit,
+    hiddenMedia: List<MediaFile>, onMoveHidden: (List<MediaFile>, String) -> Unit,
+    groupsStamp: Long, groupsRunning: Boolean,
     onAnalyzePhotos: suspend (List<MediaFile>, (Int, Int) -> Unit) -> Unit,
     scanning: Boolean, lastScanText: String, backgroundEnabled: Boolean,
     progressFraction: Float, progressCurrent: Int, progressTotal: Int, progressStage: String,
@@ -474,13 +491,27 @@ private fun PidoScreen(
     onBackgroundChange: (Boolean) -> Unit, onKeepChange: (MediaFile, Boolean) -> Unit,
     onPlay: (MediaFile) -> Unit, onDeleteClick: (List<MediaFile>, String) -> Unit
 ) {
+    val context = LocalContext.current
     var filter by rememberSaveable { mutableStateOf(MediaFilter.ALL) }
-    var batchIndex by rememberSaveable { mutableStateOf(0) }
-    // null = gruppi ancora in elaborazione. Il calcolo dipende solo dal contenuto del catalogo,
-    // non dal filtro né dalle spunte "Mantieni".
-    val groupsResult by produceState<GroupsResult?>(initialValue = null, media) {
-        if (media != null) value = withContext(Dispatchers.Default) { buildGroups(media) }
+    // Il confronto gira in background (GroupsWorker / ScanWorker) e salva il risultato su file:
+    // qui si legge soltanto. Se il risultato salvato è vecchio lo si mostra comunque (senza i file
+    // spariti) e intanto si avvia un nuovo confronto, che continua anche ad app chiusa.
+    val groupsState by produceState<Pair<GroupsResult, Boolean>?>(initialValue = null, media, groupsStamp, scanning) {
+        val current = media ?: return@produceState
+        val loaded = withContext(Dispatchers.Default) {
+            val signature = GroupsStore.signature(current)
+            val raw = withContext(Dispatchers.IO) { GroupsStore.load(context) }
+            when {
+                raw != null -> GroupsStore.resolve(raw, current) to (raw.signature == signature)
+                current.isEmpty() -> GroupsResult(emptyList(), emptySet()) to true
+                else -> null
+            }
+        }
+        value = loaded
+        if (loaded?.second != true && !scanning) GroupsWorker.enqueue(context)
     }
+    val groupsResult = groupsState?.first
+    val groupsUpToDate = groupsState?.second == true
     val allGroups = groupsResult?.groups
     val socialUris = groupsResult?.socialUris.orEmpty()
     val editedScreenshots = groupsResult?.editedScreenshots.orEmpty()
@@ -499,11 +530,10 @@ private fun PidoScreen(
             }
         }
     }
-    // Negli screenshot ogni scaglione è un gruppo di 30 screenshot; altrove 30 gruppi.
+    // Scaglioni uno sotto l'altro nella stessa pagina. Negli screenshot ogni scaglione è un
+    // gruppo di 30 screenshot; altrove 30 gruppi.
     val batchSize = if (filter == MediaFilter.SCREENSHOTS) 1 else GROUPS_PER_BATCH
     val batches = remember(groups, batchSize) { groups.orEmpty().chunked(batchSize) }
-    val currentBatchIndex = batchIndex.coerceIn(0, (batches.size - 1).coerceAtLeast(0))
-    val batch = batches.getOrNull(currentBatchIndex).orEmpty()
     val keepers = remember(groups, photoStats, socialUris) {
         groups.orEmpty().associate { it.id to pickKeeper(it, photoStats, socialUris) }
     }
@@ -513,21 +543,30 @@ private fun PidoScreen(
             GroupType.SCREENSHOTS -> file.uri in editedScreenshots
             else -> file.uri !in socialUris && (group.keepAllByDefault || file.uri == keepers[group.id])
         }
-    val batchCandidates = remember(batch, keepFlags, keepers) {
-        batch.flatMap { group -> group.files.filterNot { isKept(group, it) } }
+    val candidatesByBatch = remember(batches, keepFlags, keepers) {
+        batches.map { batch -> batch.flatMap { group -> group.files.filterNot { isKept(group, it) } } }
     }
-    val totalCandidates = remember(groups, keepFlags, keepers) {
-        groups.orEmpty().sumOf { group -> group.files.count { !isKept(group, it) } }
-    }
+    val totalCandidates = candidatesByBatch.sumOf { it.size }
     val hasSimilarPhotos = remember(allGroups) { allGroups.orEmpty().any { it.type == GroupType.SIMILAR_PHOTO } }
 
-    // Analisi delle foto simili: prima quelle dello scaglione aperto, poi le altre.
+    val listState = rememberLazyListState()
+    // Scaglione visibile sullo schermo, dedotto dalla chiave degli elementi ("b-2", "g-2-…", "f-2-…").
+    val visibleBatch by remember {
+        derivedStateOf {
+            listState.layoutInfo.visibleItemsInfo.firstNotNullOfOrNull { info ->
+                (info.key as? String)?.split('-')?.getOrNull(1)?.toIntOrNull()
+            } ?: 0
+        }
+    }
+    val currentBatchIndex = visibleBatch.coerceIn(0, (batches.size - 1).coerceAtLeast(0))
+    val batchCandidates = candidatesByBatch.getOrNull(currentBatchIndex).orEmpty()
+
+    // Analisi delle foto simili, nell'ordine in cui compaiono scorrendo.
     var analysisProgress by remember { mutableStateOf<Pair<Int, Int>?>(null) }
-    LaunchedEffect(allGroups, currentBatchIndex, filter) {
+    LaunchedEffect(allGroups) {
         val similar = allGroups.orEmpty().filter { it.type == GroupType.SIMILAR_PHOTO }
         if (similar.isEmpty()) return@LaunchedEffect
-        val first = batch.filter { it.type == GroupType.SIMILAR_PHOTO }.flatMap { it.files }
-        val ordered = (first + similar.flatMap { it.files }).distinctBy { it.uri }
+        val ordered = similar.flatMap { it.files }.distinctBy { it.uri }
         try {
             onAnalyzePhotos(ordered) { done, total -> analysisProgress = done to total }
         } finally {
@@ -537,13 +576,11 @@ private fun PidoScreen(
 
     var visibleCounts by remember { mutableStateOf(emptyMap<String, Int>()) }
     var viewer by remember { mutableStateOf<Pair<MediaGroup, Int>?>(null) }
+    // Griglia dei file fuori galleria: tutti partono spuntati per l'eliminazione.
+    var showHiddenGrid by rememberSaveable { mutableStateOf(false) }
     var hiddenViewer by remember { mutableStateOf<Int?>(null) }
-    val listState = rememberLazyListState()
-    val scope = rememberCoroutineScope()
-    fun goToBatch(index: Int) {
-        batchIndex = index
-        scope.launch { listState.scrollToItem(1) }
-    }
+    val hiddenActions = remember { mutableStateMapOf<String, HiddenAction>() }
+    fun hiddenActionOf(file: MediaFile) = hiddenActions[file.uri] ?: HiddenAction.DELETE
 
     Scaffold(containerColor = Paper, bottomBar = {
         Surface(color = Color.White, shadowElevation = 12.dp) {
@@ -619,17 +656,17 @@ private fun PidoScreen(
                             MediaFilter.ALL to "Tutti", MediaFilter.PHOTOS to "Foto", MediaFilter.SCREENSHOTS to "Screenshot", MediaFilter.VIDEOS to "Video",
                             MediaFilter.AUDIO to "Audio", MediaFilter.DOCUMENTS to "Documenti", MediaFilter.OTHER to "Altri file"
                         ).forEach { (value, label) ->
-                            FilterChip(selected = filter == value, onClick = { filter = value; batchIndex = 0 }, label = { Text(label) })
+                            FilterChip(selected = filter == value, onClick = { filter = value }, label = { Text(label) })
                         }
                     }
                     if (hiddenMedia.isNotEmpty()) {
                         Card(colors = CardDefaults.cardColors(containerColor = Color.White), shape = RoundedCornerShape(18.dp), modifier = Modifier.padding(top = 12.dp)) {
                             Column(Modifier.fillMaxWidth().padding(16.dp)) {
                                 Text("${hiddenMedia.size} foto e video non sono in galleria", fontWeight = FontWeight.SemiBold)
-                                Text("Stanno in cartelle nascoste o escluse dalla galleria. Puoi spostarli nell’album “${GalleryHelper.SAVED_ALBUM}”.", color = Muted, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 4.dp))
+                                Text("Stanno in cartelle nascoste o escluse dalla galleria. In “Rivedi” sono in griglia, a scaglioni da 30, già spuntati per l’eliminazione: un tocco toglie la spunta, due tocchi li segnano da spostare nell’album “${GalleryHelper.SAVED_ALBUM}”.", color = Muted, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 4.dp))
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 8.dp)) {
-                                    OutlinedButton(onClick = { hiddenViewer = 0 }) { Text("Rivedi") }
-                                    Button(onClick = onMoveHiddenClick) { Text("Metti in galleria") }
+                                    OutlinedButton(onClick = { showHiddenGrid = true }) { Text("Rivedi") }
+                                    Button(onClick = { onMoveHidden(hiddenMedia, "Tutti i file fuori galleria") }) { Text("Metti tutto in galleria") }
                                 }
                             }
                         }
@@ -647,19 +684,20 @@ private fun PidoScreen(
                     val summary = when {
                         media == null -> "Caricamento del catalogo…"
                         groups == null -> "Ricerca dei duplicati tra ${media.size} file…"
+                        batches.size > 1 -> "${groups.size} gruppi simili in ${batches.size} scaglioni · $totalCandidates candidati in tutto"
                         else -> "${groups.size} gruppi simili · $totalCandidates candidati in tutto"
                     }
                     Text(summary, color = Muted, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 7.dp))
-                    if (batches.size > 1) {
-                        BatchNavigator(
-                            index = currentBatchIndex,
-                            count = batches.size,
-                            firstGroup = currentBatchIndex * batchSize + 1,
-                            lastGroup = currentBatchIndex * batchSize + batch.size,
-                            totalGroups = groups.orEmpty().size,
-                            candidates = batchCandidates.size,
-                            onSelect = ::goToBatch
-                        )
+                    if (groups != null && !groupsUpToDate && !scanning) {
+                        Card(colors = CardDefaults.cardColors(containerColor = Color(0xFFE8EEE8)), shape = RoundedCornerShape(14.dp), modifier = Modifier.padding(top = 8.dp)) {
+                            Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                                CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = Sage)
+                                Text(
+                                    "Questi risultati vengono dal confronto precedente. Il nuovo confronto prosegue in background anche ad app chiusa: al termine riceverai una notifica.",
+                                    color = Muted, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(start = 10.dp)
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -669,7 +707,11 @@ private fun PidoScreen(
                         Row(Modifier.fillMaxWidth().padding(20.dp), verticalAlignment = Alignment.CenterVertically) {
                             CircularProgressIndicator(modifier = Modifier.size(24.dp), strokeWidth = 3.dp, color = Sage)
                             Text(
-                                if (media == null) "Caricamento dei risultati della scansione…" else "Confronto di ${media.size} file in corso. Può richiedere qualche secondo.",
+                                when {
+                                    media == null -> "Caricamento dei risultati della scansione…"
+                                    scanning -> "Il confronto partirà al termine della scansione, in background."
+                                    else -> "Confronto di ${media.size} file in corso in background. Puoi chiudere l’app: al termine riceverai una notifica."
+                                },
                                 color = Muted,
                                 modifier = Modifier.padding(start = 14.dp)
                             )
@@ -681,47 +723,55 @@ private fun PidoScreen(
                         Text(if (media.isEmpty()) "Nessun file indicizzato. Concedi l’accesso e avvia una scansione." else "Non ci sono gruppi di duplicati in questa categoria.", modifier = Modifier.padding(20.dp), color = Muted)
                     }
                 }
-                else -> batch.forEach { group ->
-                    // Ogni file è un elemento separato della LazyColumn: anche un gruppo con migliaia
-                    // di file viene disegnato solo per la parte visibile sullo schermo.
-                    val shown = minOf(group.files.size, visibleCounts[group.id] ?: INITIAL_FILES_PER_GROUP)
-                    item(key = "g-${group.id}", contentType = "group-header") {
-                        GroupHeader(group)
+                else -> batches.forEachIndexed { batchIndex, batch ->
+                    if (batches.size > 1) {
+                        item(key = "b-$batchIndex", contentType = "batch-header") {
+                            val first = batchIndex * batchSize + 1
+                            BatchHeader(
+                                index = batchIndex,
+                                count = batches.size,
+                                firstGroup = first,
+                                lastGroup = first + batch.size - 1,
+                                totalGroups = groups.size,
+                                candidates = candidatesByBatch.getOrNull(batchIndex)?.size ?: 0
+                            )
+                        }
                     }
-                    itemsIndexed(
-                        group.files.subList(0, shown),
-                        key = { _, file -> "f-${group.id}-${file.uri}" },
-                        contentType = { _, _ -> "file-row" }
-                    ) { index, file ->
-                        FileRow(
-                            group = group,
-                            file = file,
-                            keep = isKept(group, file),
-                            suggested = group.type != GroupType.SIMILAR_NAME && group.type != GroupType.SOCIAL_VIDEOS && group.files.size > 1 && file.uri == keepers[group.id],
-                            social = file.uri in socialUris,
-                            editedScreenshot = group.type == GroupType.SCREENSHOTS && file.uri in editedScreenshots,
-                            source = sourceOf(file),
-                            details = fileDetails(file, photoStats[file.uri]?.takeIf { it.matches(file) }),
-                            onKeepChange = onKeepChange,
-                            onPlay = onPlay,
-                            onOpen = { viewer = group to index }
-                        )
-                    }
-                    item(key = "e-${group.id}", contentType = "group-footer") {
-                        val checked = group.files.filterNot { isKept(group, it) }
-                        GroupFooter(
-                            hidden = group.files.size - shown,
-                            checkedCount = checked.size,
-                            onShowMore = { visibleCounts = visibleCounts + (group.id to shown + MORE_FILES_STEP) },
-                            onDelete = { onDeleteClick(checked, "Gruppo “${group.label}”") }
-                        )
-                    }
-                }
-            }
-            if (batches.size > 1 && currentBatchIndex < batches.size - 1) {
-                item(key = "next-batch") {
-                    OutlinedButton(onClick = { goToBatch(currentBatchIndex + 1) }, modifier = Modifier.fillMaxWidth()) {
-                        Text("Vai allo scaglione ${currentBatchIndex + 2} di ${batches.size}")
+                    batch.forEach { group ->
+                        // Ogni file è un elemento separato della LazyColumn: anche un gruppo con migliaia
+                        // di file viene disegnato solo per la parte visibile sullo schermo.
+                        val shown = minOf(group.files.size, visibleCounts[group.id] ?: INITIAL_FILES_PER_GROUP)
+                        item(key = "g-$batchIndex-${group.id}", contentType = "group-header") {
+                            GroupHeader(group)
+                        }
+                        itemsIndexed(
+                            group.files.subList(0, shown),
+                            key = { _, file -> "f-$batchIndex-${group.id}-${file.uri}" },
+                            contentType = { _, _ -> "file-row" }
+                        ) { index, file ->
+                            FileRow(
+                                group = group,
+                                file = file,
+                                keep = isKept(group, file),
+                                suggested = group.type != GroupType.SIMILAR_NAME && group.type != GroupType.SOCIAL_VIDEOS && group.files.size > 1 && file.uri == keepers[group.id],
+                                social = file.uri in socialUris,
+                                editedScreenshot = group.type == GroupType.SCREENSHOTS && file.uri in editedScreenshots,
+                                source = sourceOf(file),
+                                details = fileDetails(file, photoStats[file.uri]?.takeIf { it.matches(file) }),
+                                onKeepChange = onKeepChange,
+                                onPlay = onPlay,
+                                onOpen = { viewer = group to index }
+                            )
+                        }
+                        item(key = "e-$batchIndex-${group.id}", contentType = "group-footer") {
+                            val checked = group.files.filterNot { isKept(group, it) }
+                            GroupFooter(
+                                hidden = group.files.size - shown,
+                                checkedCount = checked.size,
+                                onShowMore = { visibleCounts = visibleCounts + (group.id to shown + MORE_FILES_STEP) },
+                                onDelete = { onDeleteClick(checked, "Gruppo “${group.label}”") }
+                            )
+                        }
                     }
                 }
             }
@@ -743,38 +793,47 @@ private fun PidoScreen(
             onDismiss = { viewer = null }
         )
     }
+    if (showHiddenGrid) {
+        HiddenMediaGrid(
+            files = hiddenMedia,
+            actionOf = ::hiddenActionOf,
+            // Un tocco: toglie (o rimette) la spunta di eliminazione.
+            onTap = { file ->
+                hiddenActions[file.uri] = if (hiddenActionOf(file) == HiddenAction.DELETE) HiddenAction.KEEP else HiddenAction.DELETE
+            },
+            // Due tocchi: niente eliminazione, da spostare in galleria (di nuovo due tocchi annulla).
+            onDoubleTap = { file ->
+                hiddenActions[file.uri] = if (hiddenActionOf(file) == HiddenAction.MOVE) HiddenAction.KEEP else HiddenAction.MOVE
+            },
+            onOpen = { index -> hiddenViewer = index },
+            onDelete = { files, scope -> onDeleteClick(files, scope) },
+            onMove = { files, scope -> onMoveHidden(files, scope) },
+            onDismiss = { showHiddenGrid = false }
+        )
+    }
     hiddenViewer?.let { start ->
         MediaViewer(
             files = hiddenMedia,
             startIndex = start,
-            isKept = { true },
+            isKept = { hiddenActionOf(it) != HiddenAction.DELETE },
             isSuggested = { false },
             details = { file -> "Fonte: ${sourceOf(file).label} · ${fileDetails(file, null)} · cartella ${Uri.parse(file.uri).path?.substringBeforeLast('/')?.substringAfterLast('/') ?: ""}" },
-            onKeepChange = { _, _ -> },
-            onDismiss = { hiddenViewer = null },
-            showKeep = false
+            onKeepChange = { file, keep -> hiddenActions[file.uri] = if (keep) HiddenAction.KEEP else HiddenAction.DELETE },
+            onDismiss = { hiddenViewer = null }
         )
     }
 }
 
 @Composable
-private fun BatchNavigator(index: Int, count: Int, firstGroup: Int, lastGroup: Int, totalGroups: Int, candidates: Int, onSelect: (Int) -> Unit) {
-    Card(colors = CardDefaults.cardColors(containerColor = Color(0xFFE8EEE8)), shape = RoundedCornerShape(16.dp), modifier = Modifier.padding(top = 10.dp)) {
+private fun BatchHeader(index: Int, count: Int, firstGroup: Int, lastGroup: Int, totalGroups: Int, candidates: Int) {
+    Card(
+        colors = CardDefaults.cardColors(containerColor = Color(0xFFE8EEE8)),
+        shape = RoundedCornerShape(16.dp),
+        modifier = Modifier.fillMaxWidth().padding(top = if (index == 0) 0.dp else 10.dp, bottom = 12.dp)
+    ) {
         Column(Modifier.fillMaxWidth().padding(12.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                OutlinedButton(onClick = { onSelect(index - 1) }, enabled = index > 0, contentPadding = PaddingValues(horizontal = 12.dp)) { Text("‹ Prec.") }
-                Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text("Scaglione ${index + 1} di $count", fontWeight = FontWeight.Bold)
-                    Text("Gruppi $firstGroup–$lastGroup di $totalGroups", color = Muted, style = MaterialTheme.typography.bodySmall)
-                }
-                OutlinedButton(onClick = { onSelect(index + 1) }, enabled = index < count - 1, contentPadding = PaddingValues(horizontal = 12.dp)) { Text("Succ. ›") }
-            }
-            Text("$candidates file spuntati per l’eliminazione in questo scaglione", color = Muted, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 6.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth().padding(top = 6.dp).horizontalScroll(rememberScrollState())) {
-                for (page in 0 until count) {
-                    FilterChip(selected = page == index, onClick = { onSelect(page) }, label = { Text("${page + 1}") })
-                }
-            }
+            Text("Scaglione ${index + 1} di $count", fontWeight = FontWeight.Bold)
+            Text("Gruppi $firstGroup–$lastGroup di $totalGroups · $candidates file spuntati per l’eliminazione", color = Muted, style = MaterialTheme.typography.bodySmall)
         }
     }
 }
@@ -918,245 +977,6 @@ private fun GroupFooter(hidden: Int, checkedCount: Int, onShowMore: () -> Unit, 
     }
 }
 
-private fun buildGroups(media: List<MediaFile>): GroupsResult {
-    val socialUris = media.filter { GalleryHelper.socialSource(it) != null }.mapTo(HashSet()) { it.uri }
-    val result = mutableListOf<MediaGroup>()
-    val used = mutableSetOf<String>()
-    media.filter { it.sha256.isNotBlank() && it.sizeBytes > 0 }.groupBy { it.sha256 }.values.filter { it.size > 1 }.forEach { matches ->
-        val kind = matches.map { it.kind }.distinct().singleOrNull() ?: "file"
-        // Ordine cronologico: la copia più recente in alto.
-        val chronological = matches.sortedWith(compareByDescending<MediaFile> { it.dateAdded }.thenBy { it.displayName.lowercase(Locale.ROOT) })
-        result += MediaGroup("exact-${matches.first().sha256}", kind, "Copie identiche", chronological, GroupType.EXACT)
-        used += matches.map { it.uri }
-    }
-
-    // Gli screenshot hanno una categoria a parte: niente confronto "foto simili" (le schermate
-    // della stessa app si somigliano tutte).
-    val screenshots = media.filter { it.kind == "image" && isScreenshot(it) }
-    val screenshotUris = screenshots.mapTo(HashSet()) { it.uri }
-    val remainingImages = media.filter { it.kind == "image" && it.uri !in used && it.uri !in screenshotUris }
-    val imageTree = PerceptualHashTree()
-    remainingImages.forEach { item -> item.perceptualHash?.let { imageTree.add(it, item) } }
-    imageTree.groups().filter { it.size > 1 }.forEachIndexed { index, group ->
-        result += MediaGroup("photo-similar-$index-${group.first().uri.hashCode()}", "image", "Foto visivamente simili", group, GroupType.SIMILAR_PHOTO)
-        used += group.map { it.uri }
-    }
-
-    // Video simili: durata quasi uguale e fotogrammi al 25%, 50% e 75% visivamente uguali.
-    val remainingVideos = media.filter { it.kind == "video" && it.uri !in used && it.durationMs > 0 && !it.videoHashes.isNullOrBlank() }
-        .sortedBy { it.durationMs }
-    val videoHashes = remainingVideos.map { video -> video.videoHashes!!.split(',').mapNotNull { it.toLongOrNull() } }
-    val videoParents = IntArray(remainingVideos.size) { it }
-    fun videoRoot(index: Int): Int {
-        var current = index
-        while (videoParents[current] != current) {
-            videoParents[current] = videoParents[videoParents[current]]
-            current = videoParents[current]
-        }
-        return current
-    }
-    for (i in remainingVideos.indices) {
-        val base = remainingVideos[i].durationMs
-        val tolerance = maxOf(1500L, (base * 0.03).toLong())
-        var j = i + 1
-        while (j < remainingVideos.size && remainingVideos[j].durationMs - base <= tolerance) {
-            val a = videoHashes[i]
-            val b = videoHashes[j]
-            if (a.size == b.size && a.isNotEmpty()) {
-                val distances = a.indices.map { java.lang.Long.bitCount(a[it] xor b[it]) }
-                if (distances.average() <= 10.0 && distances.max() <= 16) {
-                    val ri = videoRoot(i)
-                    val rj = videoRoot(j)
-                    if (ri != rj) videoParents[rj] = ri
-                }
-            }
-            j++
-        }
-    }
-    remainingVideos.indices.groupBy { videoRoot(it) }.values.filter { it.size > 1 }.forEach { indexes ->
-        val group = indexes.map { remainingVideos[it] }
-        result += MediaGroup("video-similar-${group.first().uri.hashCode()}", "video", "Video visivamente simili", group, GroupType.SIMILAR_VIDEO)
-        used += group.map { it.uri }
-    }
-
-    val remainingAudio = media.filter { it.kind == "audio" && it.uri !in used }
-    val audioByTitle = remainingAudio.filter { it.audioTitleKey.isNotBlank() && it.durationMs > 0 }.groupBy { it.audioTitleKey }
-    audioByTitle.values.forEach { sameTitle ->
-        val clusters = mutableListOf<MutableList<MediaFile>>()
-        sameTitle.sortedBy { it.durationMs }.forEach { item ->
-            val cluster = clusters.firstOrNull { group ->
-                val base = group.first().durationMs
-                kotlin.math.abs(item.durationMs - base) <= maxOf(1500L, (base * 0.02).toLong())
-            }
-            if (cluster != null) cluster += item else clusters += mutableListOf(item)
-        }
-        clusters.filter { it.size > 1 }.forEachIndexed { index, group ->
-            result += MediaGroup("audio-similar-${sameTitle.first().audioTitleKey.hashCode()}-$index-${group.first().uri.hashCode()}", "audio", "Audio probabilmente simili", group, GroupType.SIMILAR_AUDIO)
-            used += group.map { it.uri }
-        }
-    }
-
-    // Screenshot non già tra le copie identiche: dal più recente, a gruppi di 30.
-    val remainingScreenshots = screenshots.filter { it.uri !in used }.sortedByDescending { it.dateAdded }
-    val editedScreenshots = findEditedScreenshots(screenshots)
-    remainingScreenshots.chunked(SCREENSHOTS_PER_GROUP).forEachIndexed { index, chunk ->
-        val from = index * SCREENSHOTS_PER_GROUP + 1
-        result += MediaGroup(
-            "screenshots-$index",
-            "image",
-            "Screenshot ${from}–${from + chunk.size - 1} di ${remainingScreenshots.size}",
-            chunk,
-            GroupType.SCREENSHOTS
-        )
-        used += chunk.map { it.uri }
-    }
-
-    // Video scaricati dai social non già in altri gruppi: un gruppo per provenienza, tutti spuntati.
-    media.filter { it.uri in socialUris && it.uri !in used }
-        .groupBy { GalleryHelper.socialSource(it) ?: "Social" }
-        .forEach { (source, videos) ->
-            result += MediaGroup("social-$source", "video", "Video scaricati da $source", videos.sortedByDescending { it.dateAdded }, GroupType.SOCIAL_VIDEOS)
-            used += videos.map { it.uri }
-        }
-
-    // Il confronto per nome vale solo per documenti, audio e altri file: per foto e video
-    // conta il contenuto visivo, e nomi tipo IMG_0001/IMG_0002 sono foto diverse.
-    result += similarNameGroups(media.filter { it.uri !in used && it.kind != "image" && it.kind != "video" })
-    // Le chiavi della LazyColumn devono essere uniche, altrimenti l'app si chiude.
-    val seenIds = HashSet<String>()
-    val unique = result.mapIndexed { index, group -> if (seenIds.add(group.id)) group else group.copy(id = "${group.id}-$index") }
-    val sorted = unique.sortedWith(
-        compareBy<MediaGroup> {
-            when (it.kind) {
-                "image" -> 0
-                "video" -> 1
-                "audio" -> 2
-                "document" -> 3
-                else -> 4
-            }
-        }.thenBy { if (it.type == GroupType.SCREENSHOTS) 1 else 0 }
-            .thenBy { if (it.type == GroupType.SCREENSHOTS) it.id.substringAfter("screenshots-").toIntOrNull() ?: 0 else 0 }
-            .thenBy { it.label }
-    )
-    return GroupsResult(sorted, socialUris, editedScreenshots)
-}
-
-private fun isScreenshot(file: MediaFile): Boolean {
-    val path = (Uri.parse(file.uri).path ?: file.uri).lowercase(Locale.ROOT)
-    val name = file.displayName.lowercase(Locale.ROOT)
-    return path.split('/').any { it == "screenshots" || it == "screenshot" || it == "schermate" } ||
-        name.startsWith("screenshot") || name.startsWith("schermata")
-}
-
-private val EDIT_NAME_HINT = Regex("(edit|modific|markup|annot|disegn|ritaglio|crop)|(_\\d{1,2}|\\(\\d+\\)|~\\d+)$")
-private val EDITOR_SOFTWARE = listOf("editor", "markup", "snapseed", "photoshop", "lightroom", "picsart", "canva", "gimp", "pixlr", "polarr")
-
-/**
- * Screenshot modificati (frecce, scritte, ritagli). In caso di dubbio lo screenshot è
- * considerato modificato e quindi tenuto:
- * - esiste una versione quasi identica più vecchia: quella più recente è la copia annotata;
- * - il nome contiene segni di modifica (edit, markup, _1, (1), ~2…);
- * - i metadati EXIF indicano un editor di foto.
- */
-private fun findEditedScreenshots(screenshots: List<MediaFile>): Set<String> {
-    val edited = HashSet<String>()
-    screenshots.forEach { file ->
-        val base = file.displayName.substringBeforeLast('.').lowercase(Locale.ROOT)
-        if (EDIT_NAME_HINT.containsMatchIn(base)) edited += file.uri
-    }
-    val hashed = screenshots.filter { it.perceptualHash != null }.sortedBy { it.dateAdded }
-    for (i in hashed.indices) {
-        for (j in i + 1 until hashed.size) {
-            val older = hashed[i]
-            val newer = hashed[j]
-            if (older.sha256 == newer.sha256) continue
-            if (java.lang.Long.bitCount(older.perceptualHash!! xor newer.perceptualHash!!) <= 4) edited += newer.uri
-        }
-    }
-    screenshots.filter { it.uri !in edited }.forEach { file ->
-        val path = Uri.parse(file.uri).path ?: return@forEach
-        val software = runCatching {
-            androidx.exifinterface.media.ExifInterface(path).getAttribute(androidx.exifinterface.media.ExifInterface.TAG_SOFTWARE)
-        }.getOrNull()?.lowercase(Locale.ROOT).orEmpty()
-        if (EDITOR_SOFTWARE.any { it in software }) edited += file.uri
-    }
-    return edited
-}
-
-private fun similarNameGroups(items: List<MediaFile>): List<MediaGroup> {
-    val result = mutableListOf<MediaGroup>()
-    val byFolder = items.filter { MediaScanner.normalize(it.displayName).length >= 5 }
-        .groupBy { Uri.parse(it.uri).path?.substringBeforeLast('/') ?: it.uri }
-    byFolder.forEach { (folder, files) ->
-        val byKey = files.groupBy { MediaScanner.normalize(it.displayName) }.toSortedMap()
-        val entries = byKey.entries.toList()
-        val parents = IntArray(entries.size) { it }
-        fun root(index: Int): Int {
-            var current = index
-            while (parents[current] != current) {
-                parents[current] = parents[parents[current]]
-                current = parents[current]
-            }
-            return current
-        }
-        fun join(a: Int, b: Int) {
-            val ra = root(a)
-            val rb = root(b)
-            if (ra != rb) parents[rb] = ra
-        }
-
-        for (i in entries.indices) {
-            val stop = minOf(entries.size, i + 81)
-            for (j in i + 1 until stop) {
-                if (namesAreSimilar(entries[i].key, entries[j].key)) join(i, j)
-            }
-        }
-
-        entries.indices.groupBy { root(it) }.values.forEach { indexes ->
-            val group = indexes.flatMap { entries[it].value }.sortedBy { it.displayName.lowercase(Locale.ROOT) }
-            if (group.size > 1) {
-                val kind = group.map { it.kind }.distinct().singleOrNull() ?: "file"
-                result += MediaGroup(
-                    id = "name-similar-${folder.hashCode()}-${group.first().uri.hashCode()}",
-                    kind = kind,
-                    label = "Nomi di file molto simili",
-                    files = group,
-                    type = GroupType.SIMILAR_NAME
-                )
-            }
-        }
-    }
-    return result
-}
-
-private fun namesAreSimilar(first: String, second: String): Boolean {
-    if (first == second || minOf(first.length, second.length) < 5) return false
-    val maxLength = maxOf(first.length, second.length)
-    val maximumDifference = maxOf(1, (maxLength * 0.18f).toInt())
-    if (kotlin.math.abs(first.length - second.length) > maximumDifference) return false
-    val distance = levenshteinDistance(first, second, maximumDifference)
-    return distance <= maximumDifference && 1f - distance.toFloat() / maxLength >= 0.82f
-}
-
-private fun levenshteinDistance(first: String, second: String, limit: Int): Int {
-    var previous = IntArray(second.length + 1) { it }
-    for (i in first.indices) {
-        val current = IntArray(second.length + 1)
-        current[0] = i + 1
-        var rowMinimum = current[0]
-        for (j in second.indices) {
-            current[j + 1] = minOf(
-                current[j] + 1,
-                previous[j + 1] + 1,
-                previous[j] + if (first[i] == second[j]) 0 else 1
-            )
-            rowMinimum = minOf(rowMinimum, current[j + 1])
-        }
-        if (rowMinimum > limit) return limit + 1
-        previous = current
-    }
-    return previous[second.length]
-}
 
 private fun formatSize(bytes: Long): String = when {
     bytes >= 1024L * 1024L * 1024L -> String.format(Locale.ITALY, "%.1f GB", bytes / (1024.0 * 1024.0 * 1024.0))
@@ -1165,57 +985,6 @@ private fun formatSize(bytes: Long): String = when {
     else -> "$bytes B"
 }
 
-private class PerceptualHashTree {
-    private data class Node(val hash: Long, val files: MutableList<MediaFile> = mutableListOf(), val children: MutableMap<Int, Node> = mutableMapOf())
-    private var root: Node? = null
-    private val clusters = mutableListOf<MutableList<MediaFile>>()
-
-    fun add(hash: Long, item: MediaFile) {
-        val match = find(root, hash)
-        if (match != null) {
-            match.files += item
-            return
-        }
-        var node = root
-        if (node == null) {
-            val created = Node(hash, mutableListOf(item))
-            root = created
-            clusters += created.files
-            return
-        }
-        var current: Node = node
-        while (true) {
-            val distance = java.lang.Long.bitCount(hash xor current.hash)
-            if (distance <= 9) {
-                current.files += item
-                return
-            }
-            val child = current.children[distance]
-            if (child == null) {
-                val created = Node(hash, mutableListOf(item))
-                current.children[distance] = created
-                clusters += created.files
-                return
-            }
-            current = child
-        }
-    }
-
-    private fun find(node: Node?, hash: Long): Node? {
-        if (node == null) return null
-        val distance = java.lang.Long.bitCount(hash xor node.hash)
-        if (distance <= 9) return node
-        val lower = maxOf(0, distance - 9)
-        val upper = minOf(64, distance + 9)
-        for (edge in lower..upper) {
-            val found = find(node.children[edge], hash)
-            if (found != null) return found
-        }
-        return null
-    }
-
-    fun groups(): List<MutableList<MediaFile>> = clusters
-}
 
 private fun formatDate(millis: Long): String =
     java.text.SimpleDateFormat("dd/MM/yyyy HH:mm", Locale.ITALY).format(java.util.Date(millis))
