@@ -27,6 +27,20 @@ jobs:
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
+      - name: Download YAMNet sound model
+        run: |
+          mkdir -p app/src/main/assets
+          curl -fL --retry 3 -o app/src/main/assets/yamnet.tflite \
+            https://storage.googleapis.com/mediapipe-models/audio_classifier/yamnet/float32/1/yamnet.tflite \
+          || curl -fL --retry 3 -o app/src/main/assets/yamnet.tflite \
+            "https://tfhub.dev/google/lite-model/yamnet/classification/tflite/1?lite-format=tflite"
+          ls -la app/src/main/assets/yamnet.tflite
+          python3 - <<'PY'
+          import struct
+          data = open("app/src/main/assets/yamnet.tflite", "rb").read()
+          assert data[4:8] == b"TFL3", "Il file scaricato non è un modello TFLite"
+          print("Modello YAMNet:", len(data), "byte")
+          PY
       - name: Prepare release signing key
         env:
           RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}

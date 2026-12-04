@@ -13,8 +13,8 @@ android {
         applicationId = "it.pidogalleria.app"
         minSdk = 30
         targetSdk = 35
-        versionCode = 7
-        versionName = "1.6.0"
+        versionCode = 8
+        versionName = "1.7.0"
     }
 
     // Firma della versione release: se nei segreti di GitHub c'è una chiave (RELEASE_KEYSTORE_*)
@@ -40,6 +40,9 @@ android {
             signingConfig = if (releaseKeystore != null) signingConfigs.getByName("release") else signingConfigs.getByName("debug")
         }
     }
+
+    // Il modello YAMNet (assets/yamnet.tflite) va letto così com'è.
+    androidResources { noCompress += "tflite" }
 
     buildFeatures { compose = true }
     compileOptions {
@@ -71,6 +74,8 @@ dependencies {
     // Lettura del testo per le immagini sensibili: il modello arriva da Google Play Services,
     // così l'app non cresce di peso.
     implementation("com.google.android.gms:play-services-mlkit-text-recognition:19.0.1")
+    // Riconoscimento dei suoni (voci di bambini): motore TensorFlow Lite da Google Play Services.
+    implementation("com.google.android.gms:play-services-tflite-java:16.4.0")
     implementation("androidx.exifinterface:exifinterface:1.3.7")
     debugImplementation("androidx.compose.ui:ui-tooling")
 }

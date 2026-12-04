@@ -133,6 +133,7 @@ class MainActivity : ComponentActivity() {
         // Analisi delle immagini sensibili nuove (riprende da dove era rimasta).
         if (MediaScanner.hasStorageAccess(this) && !getSharedPreferences("scan", MODE_PRIVATE).getBoolean("running", false)) {
             SensitiveWorker.enqueue(this)
+            ChildVoiceWorker.enqueue(this)
         }
         freedTotal = getSharedPreferences("scan", MODE_PRIVATE).getLong("freed_total", 0L)
         // Miniature anche per i video (primo fotogramma).
@@ -167,6 +168,7 @@ class MainActivity : ComponentActivity() {
             var groupsRunning by remember { mutableStateOf(false) }
             var freeSpace by remember { mutableStateOf(0L) }
             var sensitiveStatus by remember { mutableStateOf(SensitiveStatus(false, 0, 0, "", 0L)) }
+            var childStatus by remember { mutableStateOf(SensitiveStatus(false, 0, 0, "", 0L)) }
             val prefs = remember { getSharedPreferences("scan", MODE_PRIVATE) }
             var hasFullAccess by remember { mutableStateOf(MediaScanner.hasStorageAccess(this@MainActivity)) }
             var showAccessRationale by remember { mutableStateOf(false) }
@@ -188,6 +190,13 @@ class MainActivity : ComponentActivity() {
                         total = prefs.getInt("sensitive_total", 0),
                         status = prefs.getString("sensitive_status", "") ?: "",
                         stamp = prefs.getLong("sensitive_stamp", 0L)
+                    )
+                    childStatus = SensitiveStatus(
+                        running = prefs.getBoolean("child_running", false),
+                        done = prefs.getInt("child_done", 0),
+                        total = prefs.getInt("child_total", 0),
+                        status = prefs.getString("child_status", "") ?: "",
+                        stamp = prefs.getLong("child_stamp", 0L)
                     )
                     freeSpace = runCatching { StatFs(Environment.getExternalStorageDirectory().path).availableBytes }.getOrDefault(0L)
                     lastScanText = when {
@@ -286,7 +295,8 @@ class MainActivity : ComponentActivity() {
                     freedTotal = freedTotal,
                     freeSpace = freeSpace,
                     sensitiveStatus = sensitiveStatus,
-                    onSaveAudio = ::saveAudio
+                    onSaveAudio = ::saveAudio,
+                    childStatus = childStatus
                 )
             }
             if (showDeleteConfirm) {
@@ -485,11 +495,11 @@ class MainActivity : ComponentActivity() {
 }
 
 
-private enum class MediaFilter { ALL, PHOTOS, SCREENSHOTS, SENSITIVE, VIDEOS, AUDIO, DOCUMENTS, NOTES, OTHER }
+private enum class MediaFilter { ALL, PHOTOS, SCREENSHOTS, SENSITIVE, VIDEOS, AUDIO, CHILD, DOCUMENTS, NOTES, OTHER }
 
 private val FILTER_LABELS = listOf(
     MediaFilter.ALL to "Tutti", MediaFilter.PHOTOS to "Foto", MediaFilter.SCREENSHOTS to "Screenshot", MediaFilter.SENSITIVE to "Sensibili", MediaFilter.VIDEOS to "Video",
-    MediaFilter.AUDIO to "Audio", MediaFilter.DOCUMENTS to "Documenti", MediaFilter.NOTES to "Note", MediaFilter.OTHER to "Altri file"
+    MediaFilter.AUDIO to "Audio", MediaFilter.CHILD to "Voci bambini", MediaFilter.DOCUMENTS to "Documenti", MediaFilter.NOTES to "Note", MediaFilter.OTHER to "Altri file"
 )
 
 /** Avanzamento di un'eliminazione, aggiornato file per file. */
@@ -553,7 +563,8 @@ private fun PidoScreen(
     onPlay: (MediaFile) -> Unit, onDeleteClick: (List<MediaFile>, String) -> Unit,
     deleteProgress: DeleteProgress?, freedTotal: Long, freeSpace: Long,
     sensitiveStatus: SensitiveStatus,
-    onSaveAudio: (List<MediaFile>) -> Unit
+    onSaveAudio: (List<MediaFile>) -> Unit,
+    childStatus: SensitiveStatus
 ) {
     val context = LocalContext.current
     var filter by rememberSaveable { mutableStateOf(MediaFilter.ALL) }
@@ -596,7 +607,7 @@ private fun PidoScreen(
                 MediaFilter.AUDIO -> !note && group.kind == "audio"
                 MediaFilter.DOCUMENTS -> !note && group.kind == "document"
                 MediaFilter.OTHER -> !note && group.kind == "file"
-                MediaFilter.SENSITIVE -> false
+                MediaFilter.SENSITIVE, MediaFilter.CHILD -> false
             }
         }
     }
@@ -625,9 +636,23 @@ private fun PidoScreen(
     // Audio tenuti da spostare in "Audio salvati" (seconda spunta, facoltativa).
     val audioSaveFlags = remember { mutableStateMapOf<String, Boolean>() }
     fun inAudioAlbum(file: MediaFile) = GalleryHelper.AUDIO_ALBUM.lowercase() in (Uri.parse(file.uri).path ?: "").lowercase().split('/')
-    val audioToSave = groups.orEmpty().filter { it.kind == "audio" }
-        .flatMap { group -> group.files.filter { isKept(group, it) && audioSaveFlags[it.uri] == true && !inAudioAlbum(it) } }
-        .distinctBy { it.uri }
+    // Audio con voci di bambini (ascoltati in background da ChildVoiceWorker).
+    val childData by produceState<Map<String, ChildVoiceStore.Result>?>(initialValue = null, childStatus.stamp) {
+        value = withContext(Dispatchers.IO) { ChildVoiceStore.load(context) }
+    }
+    val childFiles = remember(childData, media) {
+        val byUri = media.orEmpty().associateBy { it.uri }
+        childData?.filter { it.value.found }?.mapNotNull { (uri, result) -> byUri[uri]?.let { it to result.score } }
+            ?.sortedByDescending { it.second }
+    }
+    val childUris = remember(childFiles) { childFiles.orEmpty().mapTo(HashSet()) { it.first.uri } }
+    val audioToSave = if (filter == MediaFilter.CHILD) {
+        childFiles.orEmpty().map { it.first }.filter { audioSaveFlags[it.uri] == true && !inAudioAlbum(it) }
+    } else {
+        groups.orEmpty().filter { it.kind == "audio" }
+            .flatMap { group -> group.files.filter { isKept(group, it) && audioSaveFlags[it.uri] == true && !inAudioAlbum(it) } }
+            .distinctBy { it.uri }
+    }
     val hasSimilarPhotos = remember(allGroups) { allGroups.orEmpty().any { it.type == GroupType.SIMILAR_PHOTO } }
 
     val listState = rememberLazyListState()
@@ -707,7 +732,7 @@ private fun PidoScreen(
                         shape = RoundedCornerShape(14.dp)
                     ) { Text("Sposta ${audioToSave.size} audio in “${GalleryHelper.AUDIO_ALBUM}”", color = Sage, fontWeight = FontWeight.SemiBold) }
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.padding(top = 8.dp)) {
+                if (filter != MediaFilter.CHILD) Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.padding(top = 8.dp)) {
                     Button(
                         onClick = { onDeleteClick(batchCandidates, if (batches.size > 1) "Scaglione ${currentBatch?.number}" else "Categoria $categoryName") },
                         enabled = batchCandidates.isNotEmpty() && deleteProgress?.finished != false,
@@ -841,6 +866,15 @@ private fun PidoScreen(
                 }
             }
             when {
+                filter == MediaFilter.CHILD -> childVoiceItems(
+                    status = childStatus,
+                    files = childFiles,
+                    isSaveChecked = { audioSaveFlags[it.uri] == true },
+                    canSave = { !inAudioAlbum(it) },
+                    onSaveChange = { file, value -> audioSaveFlags[file.uri] = value },
+                    onPlay = onPlay,
+                    onAnalyze = { ChildVoiceWorker.enqueue(context) }
+                )
                 filter == MediaFilter.SENSITIVE -> sensitiveItems(
                     status = sensitiveStatus,
                     findings = sensitiveFindings,
@@ -924,7 +958,8 @@ private fun PidoScreen(
                                 onPlay = onPlay,
                                 onOpen = { viewer = group to index },
                                 saveAudio = if (group.kind == "audio" && isKept(group, file) && !inAudioAlbum(file)) audioSaveFlags[file.uri] == true else null,
-                                onSaveAudioChange = { audioSaveFlags[file.uri] = it }
+                                onSaveAudioChange = { audioSaveFlags[file.uri] = it },
+                                childVoice = file.uri in childUris
                             )
                         }
                         item(key = "e-$batchIndex-${group.id}", contentType = "group-footer") {
@@ -1106,7 +1141,7 @@ private fun GroupHeader(group: MediaGroup) {
 private fun FileRow(
     group: MediaGroup, file: MediaFile, keep: Boolean, suggested: Boolean, social: Boolean, editedScreenshot: Boolean, source: GalleryHelper.Source, details: String,
     onKeepChange: (MediaFile, Boolean) -> Unit, onPlay: (MediaFile) -> Unit, onOpen: () -> Unit,
-    saveAudio: Boolean? = null, onSaveAudioChange: (Boolean) -> Unit = {}
+    saveAudio: Boolean? = null, onSaveAudioChange: (Boolean) -> Unit = {}, childVoice: Boolean = false
 ) {
     val previewable = file.isPreviewable()
     Surface(color = Color.White, modifier = Modifier.fillMaxWidth()) {
@@ -1145,6 +1180,7 @@ private fun FileRow(
                         Text(folder, maxLines = 1, overflow = TextOverflow.Ellipsis, color = Muted, style = MaterialTheme.typography.labelSmall)
                     }
                     if (previewable) Text("Tocca per vedere a schermo intero", color = Muted, style = MaterialTheme.typography.labelSmall)
+                    if (childVoice) Text(CHILD_VOICE_LABEL, color = Color(0xFF8A4FB5), style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold)
                     if (group.kind == "audio") TextButton(onClick = { onPlay(file) }, contentPadding = PaddingValues(0.dp)) { Text("Ascolta") }
                     // Seconda spunta (facoltativa) per gli audio tenuti: raccoglierli in "Audio salvati".
                     if (saveAudio != null) {

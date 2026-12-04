@@ -9,6 +9,11 @@
 -keep class it.pidogalleria.app.ScanWorker { <init>(...); }
 -keep class it.pidogalleria.app.GroupsWorker { <init>(...); }
 -keep class it.pidogalleria.app.SensitiveWorker { <init>(...); }
+-keep class it.pidogalleria.app.ChildVoiceWorker { <init>(...); }
+
+# TensorFlow Lite (Play Services) usa JNI.
+-keep class org.tensorflow.lite.** { *; }
+-dontwarn org.tensorflow.lite.**
 -keep enum it.pidogalleria.app.SensitiveDetector$Category { *; }
 
 # Stack trace leggibili in caso di errore.
