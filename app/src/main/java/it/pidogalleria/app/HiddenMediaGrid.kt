@@ -58,17 +58,17 @@ import coil.request.ImageRequest
 /** Cosa fare di una foto o di un video fuori galleria. */
 internal enum class HiddenAction { DELETE, KEEP, MOVE }
 
-internal const val HIDDEN_PER_BATCH = 30
+internal const val HIDDEN_PER_BATCH = 50
 
 private val GridSage = Color(0xFF386B55)
 private val GridPaper = Color(0xFFF4F2EB)
 private val GridMuted = Color(0xFF6D746D)
 
 /**
- * Griglia delle foto e dei video fuori galleria, a scaglioni da 30 uno sotto l'altro.
+ * Griglia delle foto e dei video fuori galleria, a scaglioni da 50 uno sotto l'altro.
  * Tutti partono spuntati per l'eliminazione.
- * - Un tocco toglie (o rimette) la spunta di eliminazione.
- * - Due tocchi tolgono la spunta e segnano il file da spostare in galleria.
+ * - Un tocco toglie la spunta di eliminazione e mette quella di spostamento in galleria (e viceversa).
+ * - Due tocchi: il file resta dov'è, senza eliminarlo né spostarlo.
  * - Tenendo premuto si apre a schermo intero.
  * I pulsanti in basso agiscono sullo scaglione visibile sullo schermo.
  */
@@ -123,7 +123,7 @@ internal fun HiddenMediaGrid(
                             }
                         }
                         Text(
-                            "Tocca per togliere o rimettere la spunta rossa. Doppio tocco: sposta in galleria. Tieni premuto per vedere a schermo intero.",
+                            "Rosso = elimina. Un tocco: verde = sposta in galleria (un altro tocco torna rosso). Due tocchi: resta dov’è. Tieni premuto per vedere a schermo intero.",
                             color = GridMuted, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(start = 12.dp, top = 2.dp)
                         )
                     }
@@ -261,9 +261,13 @@ private fun HiddenTile(file: MediaFile, action: HiddenAction, onTap: () -> Unit,
             HiddenAction.MOVE -> Badge(GridSage, Icons.Default.PhotoLibrary, "Da spostare in galleria", Modifier.align(Alignment.TopEnd))
             HiddenAction.KEEP -> Unit
         }
-        if (action == HiddenAction.MOVE) {
-            Surface(color = Color(0xCC386B55), modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth()) {
-                Text("In galleria", color = Color.White, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(vertical = 2.dp), maxLines = 1)
+        if (action != HiddenAction.DELETE) {
+            Surface(color = if (action == HiddenAction.MOVE) Color(0xCC386B55) else Color(0xCC555555), modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth()) {
+                Text(
+                    if (action == HiddenAction.MOVE) "In galleria" else "Resta dov’è",
+                    color = Color.White, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp), maxLines = 1
+                )
             }
         }
     }

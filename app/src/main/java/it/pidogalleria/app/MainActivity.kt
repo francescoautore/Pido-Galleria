@@ -285,7 +285,8 @@ class MainActivity : ComponentActivity() {
                     deleteProgress = deleteProgress,
                     freedTotal = freedTotal,
                     freeSpace = freeSpace,
-                    sensitiveStatus = sensitiveStatus
+                    sensitiveStatus = sensitiveStatus,
+                    onSaveAudio = ::saveAudio
                 )
             }
             if (showDeleteConfirm) {
@@ -393,6 +394,19 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    /** Sposta gli audio scelti nella cartella Musica/Audio salvati. */
+    private fun saveAudio(files: List<MediaFile>) {
+        if (files.isEmpty()) return
+        lifecycleScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                GalleryHelper.moveAndRecord(this@MainActivity, files, GalleryHelper.AUDIO_ALBUM, Environment.DIRECTORY_MUSIC)
+            }
+            val message = if (result.failed == 0) "${result.moved.size} audio spostati in Musica/“${GalleryHelper.AUDIO_ALBUM}”"
+            else "${result.moved.size} audio spostati; ${result.failed} non spostati"
+            Toast.makeText(this@MainActivity, message, Toast.LENGTH_LONG).show()
+        }
+    }
+
     override fun onResume() {
         super.onResume()
         resumeHandler?.invoke()
@@ -481,7 +495,7 @@ private val FILTER_LABELS = listOf(
 /** Avanzamento di un'eliminazione, aggiornato file per file. */
 internal data class DeleteProgress(val done: Int, val total: Int, val freedBytes: Long, val finished: Boolean)
 
-private const val GROUPS_PER_BATCH = 30
+private const val GROUPS_PER_BATCH = 50
 private const val INITIAL_FILES_PER_GROUP = 30
 private const val MORE_FILES_STEP = 100
 
@@ -538,7 +552,8 @@ private fun PidoScreen(
     onBackgroundChange: (Boolean) -> Unit, onKeepChange: (MediaFile, Boolean) -> Unit,
     onPlay: (MediaFile) -> Unit, onDeleteClick: (List<MediaFile>, String) -> Unit,
     deleteProgress: DeleteProgress?, freedTotal: Long, freeSpace: Long,
-    sensitiveStatus: SensitiveStatus
+    sensitiveStatus: SensitiveStatus,
+    onSaveAudio: (List<MediaFile>) -> Unit
 ) {
     val context = LocalContext.current
     var filter by rememberSaveable { mutableStateOf(MediaFilter.ALL) }
@@ -607,6 +622,12 @@ private fun PidoScreen(
     }
     val allCandidates = remember(candidatesByBatch) { candidatesByBatch.values.flatten().distinctBy { it.uri } }
     val totalCandidates = allCandidates.size
+    // Audio tenuti da spostare in "Audio salvati" (seconda spunta, facoltativa).
+    val audioSaveFlags = remember { mutableStateMapOf<String, Boolean>() }
+    fun inAudioAlbum(file: MediaFile) = GalleryHelper.AUDIO_ALBUM.lowercase() in (Uri.parse(file.uri).path ?: "").lowercase().split('/')
+    val audioToSave = groups.orEmpty().filter { it.kind == "audio" }
+        .flatMap { group -> group.files.filter { isKept(group, it) && audioSaveFlags[it.uri] == true && !inAudioAlbum(it) } }
+        .distinctBy { it.uri }
     val hasSimilarPhotos = remember(allGroups) { allGroups.orEmpty().any { it.type == GroupType.SIMILAR_PHOTO } }
 
     val listState = rememberLazyListState()
@@ -679,6 +700,13 @@ private fun PidoScreen(
         if (filter != MediaFilter.SENSITIVE) Surface(color = Color.White, shadowElevation = 12.dp) {
             Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp)) {
                 FreedSpaceBar(deleteProgress, freedTotal, freeSpace)
+                if (audioToSave.isNotEmpty()) {
+                    OutlinedButton(
+                        onClick = { onSaveAudio(audioToSave); audioToSave.forEach { audioSaveFlags.remove(it.uri) } },
+                        modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                        shape = RoundedCornerShape(14.dp)
+                    ) { Text("Sposta ${audioToSave.size} audio in “${GalleryHelper.AUDIO_ALBUM}”", color = Sage, fontWeight = FontWeight.SemiBold) }
+                }
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.padding(top = 8.dp)) {
                     Button(
                         onClick = { onDeleteClick(batchCandidates, if (batches.size > 1) "Scaglione ${currentBatch?.number}" else "Categoria $categoryName") },
@@ -774,7 +802,7 @@ private fun PidoScreen(
                                     else "${hiddenInCategory.size} foto e video non sono in galleria",
                                     fontWeight = FontWeight.SemiBold
                                 )
-                                Text("Stanno in cartelle nascoste o escluse dalla galleria. In “Rivedi” sono in griglia, a scaglioni da 30, già spuntati per l’eliminazione: un tocco toglie la spunta, due tocchi li segnano da spostare nell’album “${GalleryHelper.SAVED_ALBUM}”.", color = Muted, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 4.dp))
+                                Text("Stanno in cartelle nascoste o escluse dalla galleria. In “Rivedi” sono in griglia, a scaglioni da 50, già spuntati per l’eliminazione: un tocco li segna da spostare nell’album “${GalleryHelper.SAVED_ALBUM}”, due tocchi li lasciano dove sono.", color = Muted, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 4.dp))
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 8.dp)) {
                                     OutlinedButton(onClick = { showHiddenGrid = true }) { Text("Rivedi") }
                                     Button(onClick = { onMoveHidden(hiddenInCategory, "Tutti i file fuori galleria ($categoryName)") }) { Text("Metti tutto in galleria") }
@@ -894,7 +922,9 @@ private fun PidoScreen(
                                 details = fileDetails(file, photoStats[file.uri]?.takeIf { it.matches(file) }),
                                 onKeepChange = onKeepChange,
                                 onPlay = onPlay,
-                                onOpen = { viewer = group to index }
+                                onOpen = { viewer = group to index },
+                                saveAudio = if (group.kind == "audio" && isKept(group, file) && !inAudioAlbum(file)) audioSaveFlags[file.uri] == true else null,
+                                onSaveAudioChange = { audioSaveFlags[file.uri] = it }
                             )
                         }
                         item(key = "e-$batchIndex-${group.id}", contentType = "group-footer") {
@@ -973,13 +1003,14 @@ private fun PidoScreen(
             freedTotal = freedTotal,
             freeSpace = freeSpace,
             actionOf = ::hiddenActionOf,
-            // Un tocco: toglie (o rimette) la spunta di eliminazione.
+            // Un tocco: tolta la spunta di eliminazione, passa da sola allo spostamento in galleria
+            // (un altro tocco la rimette da eliminare).
             onTap = { file ->
-                hiddenActions[file.uri] = if (hiddenActionOf(file) == HiddenAction.DELETE) HiddenAction.KEEP else HiddenAction.DELETE
+                hiddenActions[file.uri] = if (hiddenActionOf(file) == HiddenAction.DELETE) HiddenAction.MOVE else HiddenAction.DELETE
             },
-            // Due tocchi: niente eliminazione, da spostare in galleria (di nuovo due tocchi annulla).
+            // Due tocchi: resta dov'è, né eliminato né spostato (di nuovo due tocchi: da eliminare).
             onDoubleTap = { file ->
-                hiddenActions[file.uri] = if (hiddenActionOf(file) == HiddenAction.MOVE) HiddenAction.KEEP else HiddenAction.MOVE
+                hiddenActions[file.uri] = if (hiddenActionOf(file) == HiddenAction.KEEP) HiddenAction.DELETE else HiddenAction.KEEP
             },
             onOpen = { index -> hiddenViewer = index },
             onDelete = { files, scope -> onDeleteClick(files, scope) },
@@ -994,7 +1025,7 @@ private fun PidoScreen(
             isKept = { hiddenActionOf(it) != HiddenAction.DELETE },
             isSuggested = { false },
             details = { file -> "Fonte: ${sourceOf(file).label} · ${fileDetails(file, null)} · cartella ${Uri.parse(file.uri).path?.substringBeforeLast('/')?.substringAfterLast('/') ?: ""}" },
-            onKeepChange = { file, keep -> hiddenActions[file.uri] = if (keep) HiddenAction.KEEP else HiddenAction.DELETE },
+            onKeepChange = { file, keep -> hiddenActions[file.uri] = if (keep) HiddenAction.MOVE else HiddenAction.DELETE },
             onDismiss = { hiddenViewer = null }
         )
     }
@@ -1074,7 +1105,8 @@ private fun GroupHeader(group: MediaGroup) {
 @Composable
 private fun FileRow(
     group: MediaGroup, file: MediaFile, keep: Boolean, suggested: Boolean, social: Boolean, editedScreenshot: Boolean, source: GalleryHelper.Source, details: String,
-    onKeepChange: (MediaFile, Boolean) -> Unit, onPlay: (MediaFile) -> Unit, onOpen: () -> Unit
+    onKeepChange: (MediaFile, Boolean) -> Unit, onPlay: (MediaFile) -> Unit, onOpen: () -> Unit,
+    saveAudio: Boolean? = null, onSaveAudioChange: (Boolean) -> Unit = {}
 ) {
     val previewable = file.isPreviewable()
     Surface(color = Color.White, modifier = Modifier.fillMaxWidth()) {
@@ -1114,6 +1146,17 @@ private fun FileRow(
                     }
                     if (previewable) Text("Tocca per vedere a schermo intero", color = Muted, style = MaterialTheme.typography.labelSmall)
                     if (group.kind == "audio") TextButton(onClick = { onPlay(file) }, contentPadding = PaddingValues(0.dp)) { Text("Ascolta") }
+                    // Seconda spunta (facoltativa) per gli audio tenuti: raccoglierli in "Audio salvati".
+                    if (saveAudio != null) {
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.clickable { onSaveAudioChange(!saveAudio) }) {
+                            Checkbox(
+                                checked = saveAudio,
+                                onCheckedChange = onSaveAudioChange,
+                                colors = CheckboxDefaults.colors(checkedColor = Sage, uncheckedColor = Sage, checkmarkColor = Color.White)
+                            )
+                            Text("Sposta in “${GalleryHelper.AUDIO_ALBUM}”", style = MaterialTheme.typography.labelSmall, color = Sage)
+                        }
+                    }
                 }
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     // Spunta rossa = file da eliminare.

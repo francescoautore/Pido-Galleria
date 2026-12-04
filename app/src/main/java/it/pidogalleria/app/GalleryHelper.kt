@@ -12,6 +12,8 @@ object GalleryHelper {
     const val SAVED_ALBUM = "Foto e video salvati"
     /** Album in cui finiscono le immagini con password, dati di account e documenti. */
     const val CHECK_ALBUM = "Controllare"
+    /** Cartella (in Musica) per gli audio da tenere che l'utente sceglie di raccogliere. */
+    const val AUDIO_ALBUM = "Audio salvati"
 
     private val HEX_NAME = Regex("^[0-9a-f]{32}\\.(mp4|mov|webm)$")
 
@@ -139,10 +141,10 @@ object GalleryHelper {
     /** Sposta i file nell'album "Foto e video salvati" (Pictures) e li fa indicizzare dalla galleria. */
     fun moveToSavedAlbum(context: Context, files: List<MediaFile>): MoveResult = moveToAlbum(context, files, SAVED_ALBUM)
 
-    /** Sposta i file in un album della cartella Immagini e li fa indicizzare dalla galleria. */
-    fun moveToAlbum(context: Context, files: List<MediaFile>, album: String): MoveResult {
+    /** Sposta i file in un album (di default nella cartella Immagini) e li fa indicizzare. */
+    fun moveToAlbum(context: Context, files: List<MediaFile>, album: String, baseDirectory: String = Environment.DIRECTORY_PICTURES): MoveResult {
         @Suppress("DEPRECATION")
-        val target = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES), album)
+        val target = File(Environment.getExternalStoragePublicDirectory(baseDirectory), album)
         if (!target.isDirectory && !target.mkdirs()) return MoveResult(emptyList(), files.size)
         val moved = ArrayList<Pair<MediaFile, File>>()
         var failed = 0
@@ -167,8 +169,8 @@ object GalleryHelper {
      * Sposta i file e aggiorna subito catalogo e risultato del confronto, così non serve una
      * nuova scansione. Usato sia dall'app sia dai lavori in background.
      */
-    suspend fun moveAndRecord(context: Context, files: List<MediaFile>, album: String): MoveResult {
-        val result = moveToAlbum(context, files, album)
+    suspend fun moveAndRecord(context: Context, files: List<MediaFile>, album: String, baseDirectory: String = Environment.DIRECTORY_PICTURES): MoveResult {
+        val result = moveToAlbum(context, files, album, baseDirectory)
         recordMoves(context, result.moved.associate { (item, destination) -> item.uri to destination })
         return result
     }

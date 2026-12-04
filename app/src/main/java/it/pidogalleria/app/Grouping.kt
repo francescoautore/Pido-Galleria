@@ -27,7 +27,7 @@ internal data class GroupsResult(
     val editedScreenshots: Set<String> = emptySet()
 )
 
-internal const val SCREENSHOTS_PER_GROUP = 30
+internal const val SCREENSHOTS_PER_GROUP = 50
 
 internal fun buildGroups(media: List<MediaFile>): GroupsResult {
     val socialUris = media.filter { GalleryHelper.socialSource(it) != null }.mapTo(HashSet()) { it.uri }

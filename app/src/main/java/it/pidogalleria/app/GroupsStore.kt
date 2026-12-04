@@ -15,7 +15,7 @@ import java.util.Objects
  */
 internal object GroupsStore {
     private const val FILE_NAME = "groups-cache.bin"
-    private const val VERSION = 1
+    private const val VERSION = 2 // 2: screenshot a gruppi da 50
     private val lock = Any()
 
     class RawGroup(val id: String, val kind: String, val label: String, val type: String, val uris: List<String>)
