@@ -1,6 +1,7 @@
 package it.pidogalleria.app
 
 import android.Manifest
+import android.content.Context
 import android.content.Intent
 import android.os.Environment
 import android.os.StatFs
@@ -139,7 +140,8 @@ class MainActivity : ComponentActivity() {
         db = AppDatabase.get(this)
         askNotificationPermissionOnce()
         // Analisi delle immagini sensibili nuove (riprende da dove era rimasta).
-        if (MediaScanner.hasStorageAccess(this) && !getSharedPreferences("scan", MODE_PRIVATE).getBoolean("running", false)) {
+        val startPrefs = getSharedPreferences("scan", MODE_PRIVATE)
+        if (MediaScanner.hasStorageAccess(this) && !startPrefs.getBoolean("running", false) && !startPrefs.getBoolean("analyses_paused", false)) {
             SensitiveWorker.enqueue(this)
             ChildVoiceWorker.enqueue(this)
             JunkWorker.enqueue(this)
@@ -315,7 +317,15 @@ class MainActivity : ComponentActivity() {
                     onSaveAudio = ::saveAudio,
                     childStatus = childStatus,
                     junkStatus = junkStatus,
-                    onRename = { renameTarget = it }
+                    onRename = { renameTarget = it },
+                    onStop = {
+                        ScanWorker.stopAll(this@MainActivity)
+                        Toast.makeText(this@MainActivity, "Scansione e analisi fermate", Toast.LENGTH_SHORT).show()
+                    },
+                    onRestart = {
+                        if (!hasFullAccess) showAccessRationale = true
+                        else lifecycleScope.launch(Dispatchers.IO) { ScanWorker.restartFromScratch(this@MainActivity) }
+                    }
                 )
                 // Barra dell'audio in ascolto: tenendola premuta 3 secondi si rinomina l'audio.
                 nowPlaying?.let { file ->
@@ -652,7 +662,9 @@ private fun PidoScreen(
     onSaveAudio: (List<MediaFile>) -> Unit,
     childStatus: SensitiveStatus,
     junkStatus: SensitiveStatus,
-    onRename: (MediaFile) -> Unit
+    onRename: (MediaFile) -> Unit,
+    onStop: () -> Unit,
+    onRestart: () -> Unit
 ) {
     val context = LocalContext.current
     var filter by rememberSaveable { mutableStateOf(MediaFilter.ALL) }
@@ -671,7 +683,9 @@ private fun PidoScreen(
             }
         }
         value = loaded
-        if (loaded?.second != true && !scanning) GroupsWorker.enqueue(context)
+        // Dopo "Ferma" il confronto non riparte da solo: riparte con la prossima scansione.
+        val paused = context.getSharedPreferences("scan", Context.MODE_PRIVATE).getBoolean("analyses_paused", false)
+        if (loaded?.second != true && !scanning && !paused) GroupsWorker.enqueue(context)
     }
     val groupsResult = groupsState?.first
     val groupsUpToDate = groupsState?.second == true
@@ -868,6 +882,7 @@ private fun PidoScreen(
     }
     val sectionToDelete = sectionFiles.filter { deleteMarks[it.uri] == true }.distinctBy { it.uri }
     var showPasswords by remember { mutableStateOf(false) }
+    var showRestartConfirm by remember { mutableStateOf(false) }
     var showNoteWarning by remember { mutableStateOf(false) }
     var sensitiveViewer by remember { mutableStateOf<MediaFile?>(null) }
 
@@ -981,9 +996,23 @@ private fun PidoScreen(
                                 Text("${String.format(Locale.ITALY, "%.1f", progressFraction * 100f)}% · $progressCurrent / $progressTotal file accessibili", color = Color(0xFFE1E8E1), style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 5.dp))
                                 Text(progressStage, color = Color(0xFFE1E8E1), style = MaterialTheme.typography.bodySmall)
                             }
-                            Button(onClick = onScan, enabled = !scanning, modifier = Modifier.padding(top = 14.dp), shape = RoundedCornerShape(13.dp)) {
-                                Icon(Icons.Default.Search, contentDescription = null)
-                                Text(if (scanning) "  Scansione avviata" else "  Scansiona tutto")
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 14.dp)) {
+                                Button(onClick = onScan, enabled = !scanning, shape = RoundedCornerShape(13.dp)) {
+                                    Icon(Icons.Default.Search, contentDescription = null)
+                                    Text(if (scanning) "  Scansione avviata" else "  Scansiona tutto")
+                                }
+                                // Ferma la scansione e le analisi in background.
+                                val anythingRunning = scanning || groupsRunning || sensitiveStatus.running || childStatus.running || junkStatus.running
+                                if (anythingRunning) {
+                                    OutlinedButton(
+                                        onClick = onStop,
+                                        shape = RoundedCornerShape(13.dp),
+                                        border = androidx.compose.foundation.BorderStroke(1.dp, Color.White)
+                                    ) { Text("Ferma", color = Color.White) }
+                                }
+                            }
+                            TextButton(onClick = { showRestartConfirm = true }) {
+                                Text("Ricomincia da capo", color = Color(0xFFE1E8E1))
                             }
                         }
                     }
@@ -1315,6 +1344,17 @@ private fun PidoScreen(
             onDelete = { files, scope -> onDeleteClick(files, scope) },
             onMove = { files, scope -> onMoveHidden(files, scope) },
             onDismiss = { showHiddenGrid = false }
+        )
+    }
+    if (showRestartConfirm) {
+        AlertDialog(
+            onDismissRequest = { showRestartConfirm = false },
+            title = { Text("Ricominciare da capo?") },
+            text = {
+                Text("Si fermano scansione e analisi, si cancellano i risultati calcolati (duplicati, voci di bambini, Non foto, Video social) e si riparte con una scansione completa di tutti i file. Nessun file viene eliminato o spostato; le spunte “Mantieni” e le immagini già trovate in “Sensibili” restano. Può richiedere molto tempo.")
+            },
+            confirmButton = { TextButton(onClick = { showRestartConfirm = false; onRestart() }) { Text("Ricomincia") } },
+            dismissButton = { TextButton(onClick = { showRestartConfirm = false }) { Text("Annulla") } }
         )
     }
     junkViewer?.let { (files, start) ->

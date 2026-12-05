@@ -25,7 +25,9 @@ class ScanWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
             // Durante la scansione non si spostano file: l'analisi delle immagini riparte dopo.
             SensitiveWorker.cancel(applicationContext)
             val db = AppDatabase.get(applicationContext)
-            val previous = db.mediaDao().getAll().associateBy { it.uri }
+            // "Ricomincia da capo": si ricalcola tutto (impronte comprese), le spunte "Mantieni" restano.
+            val full = inputData.getBoolean("full", false)
+            val previous = db.mediaDao().getAll().associateBy({ it.uri }) { if (full) it.copy(sha256 = "") else it }
             val token = System.currentTimeMillis()
             val found = MediaScanner.scan(applicationContext, previous, token) { fraction, completed, total, stage ->
                 prefs.edit()
@@ -81,8 +83,48 @@ class ScanWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
         private const val PERIODIC_NAME = "pido-periodic-scan"
         private const val MANUAL_NAME = "pido-manual-scan"
 
-        fun scanNow(context: Context) {
+        /** Ferma la scansione e le analisi in background (riprendono con la prossima scansione). */
+        fun stopAll(context: Context) {
+            val work = WorkManager.getInstance(context)
+            work.cancelUniqueWork(MANUAL_NAME)
+            GroupsWorker.cancel(context)
+            SensitiveWorker.cancel(context)
+            ChildVoiceWorker.cancel(context)
+            JunkWorker.cancel(context)
             context.getSharedPreferences("scan", Context.MODE_PRIVATE).edit()
+                .putBoolean("running", false)
+                .putBoolean("groups_running", false)
+                .putBoolean("sensitive_running", false)
+                .putBoolean("child_running", false)
+                .putBoolean("junk_running", false)
+                .putBoolean("analyses_paused", true)
+                .putFloat("progress_fraction", 0f)
+                .putInt("progress_current", 0)
+                .putInt("progress_total", 0)
+                .putString("progress_stage", "Scansione fermata")
+                .putString("sensitive_status", "Analisi fermata")
+                .putString("child_status", "Ascolto fermato")
+                .putString("junk_status", "Analisi fermata")
+                .apply()
+        }
+
+        /** Ricomincia da capo: ferma tutto, cancella i risultati calcolati e riparte con una scansione completa. */
+        suspend fun restartFromScratch(context: Context) {
+            stopAll(context)
+            listOf("groups-cache.bin", "child-voices.json", "junk.json").forEach { java.io.File(context.filesDir, it).delete() }
+            // Le immagini sensibili già trovate restano; si rianalizzano tutte le altre.
+            runCatching { SensitiveStore.update(context) { it.analyzed.clear() } }
+            context.getSharedPreferences("scan", Context.MODE_PRIVATE).edit()
+                .putLong("groups_stamp", System.currentTimeMillis())
+                .putLong("child_stamp", System.currentTimeMillis())
+                .putLong("junk_stamp", System.currentTimeMillis())
+                .apply()
+            scanNow(context, full = true)
+        }
+
+        fun scanNow(context: Context, full: Boolean = false) {
+            context.getSharedPreferences("scan", Context.MODE_PRIVATE).edit()
+                .putBoolean("analyses_paused", false)
                 .putBoolean("running", true)
                 .putFloat("progress_fraction", 0f)
                 .putInt("progress_current", 0)
@@ -90,7 +132,7 @@ class ScanWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
                 .putString("progress_stage", "Preparazione scansione")
                 .remove("last_error")
                 .apply()
-            val request = OneTimeWorkRequestBuilder<ScanWorker>().build()
+            val request = OneTimeWorkRequestBuilder<ScanWorker>().setInputData(workDataOf("full" to full)).build()
             WorkManager.getInstance(context).enqueueUniqueWork(MANUAL_NAME, ExistingWorkPolicy.REPLACE, request)
         }
 
