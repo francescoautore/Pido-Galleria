@@ -67,6 +67,7 @@ internal object Notifications {
     private const val RESULT_ID = 4103
     const val SENSITIVE_ID = 4104
     const val CHILD_ID = 4105
+    const val JUNK_ID = 4106
 
     private fun channels(context: Context) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return

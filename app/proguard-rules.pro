@@ -10,6 +10,7 @@
 -keep class it.pidogalleria.app.GroupsWorker { <init>(...); }
 -keep class it.pidogalleria.app.SensitiveWorker { <init>(...); }
 -keep class it.pidogalleria.app.ChildVoiceWorker { <init>(...); }
+-keep class it.pidogalleria.app.JunkWorker { <init>(...); }
 
 # TensorFlow Lite (Play Services) usa JNI.
 -keep class org.tensorflow.lite.** { *; }

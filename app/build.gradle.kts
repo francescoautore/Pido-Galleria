@@ -13,8 +13,8 @@ android {
         applicationId = "it.pidogalleria.app"
         minSdk = 30
         targetSdk = 35
-        versionCode = 10
-        versionName = "1.9.0"
+        versionCode = 11
+        versionName = "2.0.0"
     }
 
     // Firma della versione release: se nei segreti di GitHub c'è una chiave (RELEASE_KEYSTORE_*)
@@ -76,6 +76,8 @@ dependencies {
     implementation("com.google.android.gms:play-services-mlkit-text-recognition:19.0.1")
     // Riconoscimento dei suoni (voci di bambini): motore TensorFlow Lite da Google Play Services.
     implementation("com.google.android.gms:play-services-tflite-java:16.4.0")
+    // Etichette delle immagini (prodotti, oggetti, panorami) per la categoria "Non foto".
+    implementation("com.google.android.gms:play-services-mlkit-image-labeling:16.0.8")
     implementation("androidx.exifinterface:exifinterface:1.3.7")
     debugImplementation("androidx.compose.ui:ui-tooling")
 }

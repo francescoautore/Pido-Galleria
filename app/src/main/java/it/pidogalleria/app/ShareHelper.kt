@@ -30,7 +30,15 @@ internal object ShareHelper {
         }
     }
 
-    fun share(context: Context, files: List<MediaFile>) {
+    /** Invia direttamente su WhatsApp (o WhatsApp Business); se non c'è, apre la scelta delle app. */
+    fun shareToWhatsApp(context: Context, file: MediaFile) {
+        val installed = listOf("com.whatsapp", "com.whatsapp.w4b").firstOrNull { pkg ->
+            runCatching { context.packageManager.getPackageInfo(pkg, 0) }.isSuccess
+        }
+        share(context, listOf(file), installed)
+    }
+
+    fun share(context: Context, files: List<MediaFile>, targetPackage: String? = null) {
         val uris = files.mapNotNull { file ->
             val path = Uri.parse(file.uri).path ?: return@mapNotNull null
             runCatching { FileProvider.getUriForFile(context, "${context.packageName}.files", File(path)) }.getOrNull()
@@ -54,6 +62,11 @@ internal object ShareHelper {
             clipData = ClipData.newRawUri("", uris.first()).apply { uris.drop(1).forEach { addItem(ClipData.Item(it)) } }
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
+        if (targetPackage != null) {
+            intent.setPackage(targetPackage)
+            if (runCatching { context.startActivity(intent) }.isSuccess) return
+            intent.setPackage(null)
+        }
         runCatching { context.startActivity(Intent.createChooser(intent, "Condividi con…").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)) }
             .onFailure { Toast.makeText(context, "Nessuna app per condividere", Toast.LENGTH_SHORT).show() }
     }
@@ -68,12 +81,14 @@ internal fun FileActionsDialog(
     onDelete: () -> Unit,
     onDismiss: () -> Unit
 ) {
+    val context = androidx.compose.ui.platform.LocalContext.current
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(file.displayName, maxLines = 2, overflow = TextOverflow.Ellipsis) },
         text = {
             Column {
-                TextButton(onClick = { onDismiss(); onShare() }) { Text("Condividi (WhatsApp, Instagram, Telegram…)", fontWeight = FontWeight.SemiBold) }
+                TextButton(onClick = { onDismiss(); ShareHelper.shareToWhatsApp(context, file) }) { Text("Invia su WhatsApp", fontWeight = FontWeight.SemiBold, color = Color(0xFF1E8E4E)) }
+                TextButton(onClick = { onDismiss(); onShare() }) { Text("Condividi (Instagram, Telegram, Facebook…)", fontWeight = FontWeight.SemiBold) }
                 if (onOpen != null) TextButton(onClick = { onDismiss(); onOpen() }) { Text(if (file.kind == "audio") "Ascolta" else "Apri") }
                 TextButton(onClick = { onDismiss(); onDelete() }) { Text("Elimina", color = Color(0xFFC62828)) }
             }

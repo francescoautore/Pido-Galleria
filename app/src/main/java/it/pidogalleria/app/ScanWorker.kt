@@ -65,6 +65,8 @@ class ScanWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
             SensitiveWorker.enqueue(applicationContext)
             // E l'ascolto degli audio per trovare voci di bambini.
             ChildVoiceWorker.enqueue(applicationContext)
+            // E la ricerca di immagini e video da buttare (meme, GIF, sfocate, video dei social…).
+            JunkWorker.enqueue(applicationContext)
             Result.success(workDataOf("count" to found.size))
         } catch (e: SecurityException) {
             prefs.edit().putBoolean("running", false).putString("last_error", "Accesso ai file non disponibile: ${e.message ?: "permesso mancante"}").apply()

@@ -1,10 +1,6 @@
 package it.pidogalleria.app
 
 import android.content.Context
-import android.media.AudioFormat
-import android.media.MediaCodec
-import android.media.MediaExtractor
-import android.media.MediaFormat
 import android.net.Uri
 import androidx.work.BackoffPolicy
 import androidx.work.CoroutineWorker
@@ -13,15 +9,10 @@ import androidx.work.ForegroundInfo
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
-import com.google.android.gms.tasks.Tasks
-import com.google.android.gms.tflite.java.TfLite
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import org.json.JSONObject
-import org.tensorflow.lite.InterpreterApi
 import java.io.File
-import java.nio.ByteBuffer
-import java.nio.ByteOrder
 import java.util.concurrent.TimeUnit
 
 /** Audio già ascoltati e audio con voci di bambini. Nella memoria privata dell'app. */
@@ -77,21 +68,17 @@ class ChildVoiceWorker(context: Context, params: WorkerParameters) : CoroutineWo
         val prefs = context.getSharedPreferences("scan", Context.MODE_PRIVATE)
         prefs.edit().putBoolean("child_running", true).putString("child_status", "Preparazione dell’ascolto degli audio…").apply()
         runCatching { setForeground(Notifications.progressInfo(context, "Ricerca di voci di bambini negli audio")) }
-        var interpreter: InterpreterApi? = null
+        var yamNet: YamNet? = null
         try {
             // Il motore di TensorFlow Lite arriva da Google Play Services: l'app resta leggera.
-            try {
-                Tasks.await(TfLite.initialize(context), 60, TimeUnit.SECONDS)
+            val engine = try {
+                YamNet.open(context)
             } catch (e: Exception) {
                 prefs.edit().putBoolean("child_running", false)
                     .putString("child_status", "In attesa che Google Play Services prepari il riconoscimento dei suoni. Riprovo tra poco.").apply()
                 return Result.retry()
             }
-            val model = context.assets.open(MODEL).use { it.readBytes() }
-            val buffer = ByteBuffer.allocateDirect(model.size).order(ByteOrder.nativeOrder()).put(model).also { it.rewind() }
-            val engine = InterpreterApi.create(buffer, InterpreterApi.Options().setRuntime(InterpreterApi.Options.TfLiteRuntime.FROM_SYSTEM_ONLY))
-            interpreter = engine
-
+            yamNet = engine
             val known = ChildVoiceStore.load(context)
             val audios = AppDatabase.get(context).mediaDao().getAll()
                 .filter { it.kind == "audio" && known[it.uri]?.signature != ChildVoiceStore.signatureOf(it) }
@@ -128,7 +115,7 @@ class ChildVoiceWorker(context: Context, params: WorkerParameters) : CoroutineWo
             prefs.edit().putBoolean("child_running", false).putString("child_status", "Ascolto interrotto: ${e.message ?: "errore"}").apply()
             return if (runAttemptCount < 3) Result.retry() else Result.failure()
         } finally {
-            interpreter?.close()
+            yamNet?.close()
         }
     }
 
@@ -139,159 +126,24 @@ class ChildVoiceWorker(context: Context, params: WorkerParameters) : CoroutineWo
      * Punteggio (0–1) e se ci sono chiaramente voci di bambini. L'audio è diviso in finestre da
      * circa un secondo; servono almeno due finestre sopra soglia (una sola per audio brevissimi).
      */
-    private fun listen(interpreter: InterpreterApi, file: MediaFile): Pair<Float, Boolean>? {
-        val samples = decodeMono16k(file) ?: return null
-        val input = interpreter.getInputTensor(0)
-        val window = input.shape().fold(1) { acc, value -> acc * value }.takeIf { it > 0 } ?: WINDOW
-        val output = interpreter.getOutputTensor(0)
-        val classes = output.shape().last()
-        val outputBuffer = ByteBuffer.allocateDirect(output.numBytes()).order(ByteOrder.nativeOrder())
-        val inputBuffer = ByteBuffer.allocateDirect(window * 4).order(ByteOrder.nativeOrder())
+    private fun listen(yamNet: YamNet, file: MediaFile): Pair<Float, Boolean>? {
+        val path = Uri.parse(file.uri).path ?: return null
+        val samples = YamNet.decodeMono16k(path, MAX_SECONDS) ?: return null
+        val windows = yamNet.windows(samples, MAX_WINDOWS)
         var hits = 0
-        var windows = 0
         var best = 0f
-        var start = 0
-        while (start < samples.size && windows < MAX_WINDOWS) {
-            inputBuffer.rewind()
-            for (i in 0 until window) inputBuffer.putFloat(if (start + i < samples.size) samples[start + i] else 0f)
-            inputBuffer.rewind()
-            outputBuffer.rewind()
-            interpreter.run(inputBuffer, outputBuffer)
-            outputBuffer.rewind()
-            val scores = FloatArray(output.numBytes() / 4) { outputBuffer.float }
-            // Più righe in uscita (una per frame): si prende il massimo per classe.
-            var child = 0f
-            var row = 0
-            while (row * classes < scores.size) {
-                CHILD_CLASSES.forEach { index ->
-                    val value = scores.getOrElse(row * classes + index) { 0f }
-                    if (value > child) child = value
-                }
-                row++
-            }
+        windows.forEach { scores ->
+            val child = CHILD_CLASSES.maxOf { scores.getOrElse(it) { 0f } }
             if (child > best) best = child
             if (child >= THRESHOLD) hits++
-            windows++
-            start += window
         }
-        val clear = hits >= 2 || (windows <= 3 && hits >= 1) || best >= STRONG
+        val clear = hits >= 2 || (windows.size <= 3 && hits >= 1) || best >= STRONG
         return best to clear
-    }
-
-    /** Decodifica fino a [MAX_SECONDS] secondi in mono a 16 kHz, valori tra -1 e 1. */
-    private fun decodeMono16k(file: MediaFile): FloatArray? {
-        val path = Uri.parse(file.uri).path ?: return null
-        val extractor = MediaExtractor()
-        var codec: MediaCodec? = null
-        try {
-            extractor.setDataSource(path)
-            val track = (0 until extractor.trackCount).firstOrNull {
-                extractor.getTrackFormat(it).getString(MediaFormat.KEY_MIME)?.startsWith("audio/") == true
-            } ?: return null
-            extractor.selectTrack(track)
-            val format = extractor.getTrackFormat(track)
-            var sampleRate = format.getInteger(MediaFormat.KEY_SAMPLE_RATE)
-            var channels = format.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
-            codec = MediaCodec.createDecoderByType(format.getString(MediaFormat.KEY_MIME)!!)
-            codec.configure(format, null, null, 0)
-            codec.start()
-            val info = MediaCodec.BufferInfo()
-            val mono = FloatArrayBuilder()
-            var floatPcm = false
-            var inputDone = false
-            var outputDone = false
-            val maxFrames = MAX_SECONDS * 48_000L
-            while (!outputDone && mono.size < maxFrames * 2) {
-                if (!inputDone) {
-                    val index = codec.dequeueInputBuffer(10_000)
-                    if (index >= 0) {
-                        val buffer = codec.getInputBuffer(index)!!
-                        val size = extractor.readSampleData(buffer, 0)
-                        if (size < 0 || extractor.sampleTime > MAX_SECONDS * 1_000_000L) {
-                            codec.queueInputBuffer(index, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
-                            inputDone = true
-                        } else {
-                            codec.queueInputBuffer(index, 0, size, extractor.sampleTime, 0)
-                            extractor.advance()
-                        }
-                    }
-                }
-                val out = codec.dequeueOutputBuffer(info, 10_000)
-                when {
-                    out == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
-                        val newFormat = codec.outputFormat
-                        sampleRate = newFormat.getInteger(MediaFormat.KEY_SAMPLE_RATE)
-                        channels = newFormat.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
-                        floatPcm = newFormat.containsKey(MediaFormat.KEY_PCM_ENCODING) &&
-                            newFormat.getInteger(MediaFormat.KEY_PCM_ENCODING) == AudioFormat.ENCODING_PCM_FLOAT
-                    }
-                    out >= 0 -> {
-                        val buffer = codec.getOutputBuffer(out)!!.order(ByteOrder.nativeOrder())
-                        buffer.position(info.offset)
-                        buffer.limit(info.offset + info.size)
-                        val channelCount = channels.coerceAtLeast(1)
-                        if (floatPcm) {
-                            val floats = buffer.asFloatBuffer()
-                            while (floats.remaining() >= channelCount) {
-                                var sum = 0f
-                                repeat(channelCount) { sum += floats.get() }
-                                mono.add(sum / channelCount)
-                            }
-                        } else {
-                            val shorts = buffer.asShortBuffer()
-                            while (shorts.remaining() >= channelCount) {
-                                var sum = 0f
-                                repeat(channelCount) { sum += shorts.get() / 32768f }
-                                mono.add(sum / channelCount)
-                            }
-                        }
-                        codec.releaseOutputBuffer(out, false)
-                        if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) outputDone = true
-                    }
-                }
-            }
-            return resample(mono.toArray(), sampleRate, 16_000)
-        } catch (e: Exception) {
-            return null
-        } finally {
-            runCatching { codec?.stop() }
-            runCatching { codec?.release() }
-            extractor.release()
-        }
-    }
-
-    private fun resample(input: FloatArray, from: Int, to: Int): FloatArray {
-        if (from == to || from <= 0) return input
-        val ratio = from.toDouble() / to
-        val length = (input.size / ratio).toInt()
-        return FloatArray(length) { i ->
-            val position = i * ratio
-            val index = position.toInt()
-            val fraction = (position - index).toFloat()
-            val a = input.getOrElse(index) { 0f }
-            val b = input.getOrElse(index + 1) { a }
-            a + (b - a) * fraction
-        }
-    }
-
-    private class FloatArrayBuilder {
-        private var data = FloatArray(16_000 * 10)
-        var size = 0
-            private set
-
-        fun add(value: Float) {
-            if (size == data.size) data = data.copyOf(data.size * 2)
-            data[size++] = value
-        }
-
-        fun toArray(): FloatArray = data.copyOf(size)
     }
 
     companion object {
         const val NAME = "pido-child-voices"
-        private const val MODEL = "yamnet.tflite"
         private const val CHUNK = 10
-        private const val WINDOW = 15_600 // 0,975 s a 16 kHz
         private const val MAX_SECONDS = 180
         private const val MAX_WINDOWS = 190
         private const val THRESHOLD = 0.3f

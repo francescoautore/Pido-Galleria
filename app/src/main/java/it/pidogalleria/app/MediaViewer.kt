@@ -22,6 +22,8 @@ import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material3.TextButton
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.Checkbox
@@ -70,8 +72,11 @@ internal fun MediaViewer(
     details: (MediaFile) -> String,
     onKeepChange: (MediaFile, Boolean) -> Unit,
     onDismiss: () -> Unit,
-    showKeep: Boolean = true
+    showKeep: Boolean = true,
+    onWhatsApp: ((MediaFile) -> Unit)? = null,
+    onShare: ((MediaFile) -> Unit)? = null
 ) {
+    val viewerContext = LocalContext.current
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         val pagerState = rememberPagerState(initialPage = startIndex.coerceIn(0, (files.size - 1).coerceAtLeast(0))) { files.size }
         Box(Modifier.fillMaxSize().background(Color.Black)) {
@@ -99,6 +104,15 @@ internal fun MediaViewer(
                 Column(Modifier.weight(1f)) {
                     Text(current?.displayName ?: "", color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.SemiBold)
                     Text("${pagerState.currentPage + 1} di ${files.size}", color = Color(0xFFCCCCCC), style = MaterialTheme.typography.bodySmall)
+                }
+                // Invio rapido su WhatsApp e condivisione con le altre app.
+                if (current != null) {
+                    TextButton(onClick = { (onWhatsApp ?: { f -> ShareHelper.shareToWhatsApp(viewerContext, f) })(current) }) {
+                        Text("WhatsApp", color = Color(0xFF7BE495), fontWeight = FontWeight.SemiBold)
+                    }
+                    IconButton(onClick = { (onShare ?: { f -> ShareHelper.share(viewerContext, listOf(f)) })(current) }) {
+                        Icon(Icons.Default.Share, contentDescription = "Condividi", tint = Color.White)
+                    }
                 }
             }
 

@@ -136,6 +136,7 @@ class MainActivity : ComponentActivity() {
         if (MediaScanner.hasStorageAccess(this) && !getSharedPreferences("scan", MODE_PRIVATE).getBoolean("running", false)) {
             SensitiveWorker.enqueue(this)
             ChildVoiceWorker.enqueue(this)
+            JunkWorker.enqueue(this)
         }
         freedTotal = getSharedPreferences("scan", MODE_PRIVATE).getLong("freed_total", 0L)
         // Miniature anche per i video (primo fotogramma).
@@ -171,6 +172,7 @@ class MainActivity : ComponentActivity() {
             var freeSpace by remember { mutableStateOf(0L) }
             var sensitiveStatus by remember { mutableStateOf(SensitiveStatus(false, 0, 0, "", 0L)) }
             var childStatus by remember { mutableStateOf(SensitiveStatus(false, 0, 0, "", 0L)) }
+            var junkStatus by remember { mutableStateOf(SensitiveStatus(false, 0, 0, "", 0L)) }
             val prefs = remember { getSharedPreferences("scan", MODE_PRIVATE) }
             var hasFullAccess by remember { mutableStateOf(MediaScanner.hasStorageAccess(this@MainActivity)) }
             var showAccessRationale by remember { mutableStateOf(false) }
@@ -192,6 +194,13 @@ class MainActivity : ComponentActivity() {
                         total = prefs.getInt("sensitive_total", 0),
                         status = prefs.getString("sensitive_status", "") ?: "",
                         stamp = prefs.getLong("sensitive_stamp", 0L)
+                    )
+                    junkStatus = SensitiveStatus(
+                        running = prefs.getBoolean("junk_running", false),
+                        done = prefs.getInt("junk_done", 0),
+                        total = prefs.getInt("junk_total", 0),
+                        status = prefs.getString("junk_status", "") ?: "",
+                        stamp = prefs.getLong("junk_stamp", 0L)
                     )
                     childStatus = SensitiveStatus(
                         running = prefs.getBoolean("child_running", false),
@@ -298,7 +307,8 @@ class MainActivity : ComponentActivity() {
                     freeSpace = freeSpace,
                     sensitiveStatus = sensitiveStatus,
                     onSaveAudio = ::saveAudio,
-                    childStatus = childStatus
+                    childStatus = childStatus,
+                    junkStatus = junkStatus
                 )
             }
             if (showDeleteConfirm) {
@@ -497,10 +507,10 @@ class MainActivity : ComponentActivity() {
 }
 
 
-private enum class MediaFilter { ALL, PHOTOS, SCREENSHOTS, SENSITIVE, VIDEOS, AUDIO, WHATSAPP_AUDIO, CHILD, DOCUMENTS, NOTES, OTHER }
+private enum class MediaFilter { ALL, PHOTOS, SCREENSHOTS, JUNK_IMAGES, SENSITIVE, VIDEOS, SOCIAL_VIDEOS, AUDIO, WHATSAPP_AUDIO, CHILD, DOCUMENTS, NOTES, OTHER }
 
 private val FILTER_LABELS = listOf(
-    MediaFilter.ALL to "Tutti", MediaFilter.PHOTOS to "Foto", MediaFilter.SCREENSHOTS to "Screenshot", MediaFilter.SENSITIVE to "Sensibili", MediaFilter.VIDEOS to "Video",
+    MediaFilter.ALL to "Tutti", MediaFilter.PHOTOS to "Foto", MediaFilter.SCREENSHOTS to "Screenshot", MediaFilter.JUNK_IMAGES to "Non foto", MediaFilter.SENSITIVE to "Sensibili", MediaFilter.VIDEOS to "Video", MediaFilter.SOCIAL_VIDEOS to "Video social",
     MediaFilter.AUDIO to "Audio", MediaFilter.WHATSAPP_AUDIO to "Audio di WhatsApp", MediaFilter.CHILD to "Audio con bambini", MediaFilter.DOCUMENTS to "Documenti", MediaFilter.NOTES to "Note", MediaFilter.OTHER to "Altri file"
 )
 
@@ -566,7 +576,8 @@ private fun PidoScreen(
     deleteProgress: DeleteProgress?, freedTotal: Long, freeSpace: Long,
     sensitiveStatus: SensitiveStatus,
     onSaveAudio: (List<MediaFile>) -> Unit,
-    childStatus: SensitiveStatus
+    childStatus: SensitiveStatus,
+    junkStatus: SensitiveStatus
 ) {
     val context = LocalContext.current
     var filter by rememberSaveable { mutableStateOf(MediaFilter.ALL) }
@@ -609,7 +620,7 @@ private fun PidoScreen(
                 MediaFilter.AUDIO -> !note && group.kind == "audio"
                 MediaFilter.DOCUMENTS -> !note && group.kind == "document"
                 MediaFilter.OTHER -> !note && group.kind == "file"
-                MediaFilter.SENSITIVE, MediaFilter.CHILD, MediaFilter.WHATSAPP_AUDIO -> false
+                MediaFilter.SENSITIVE, MediaFilter.CHILD, MediaFilter.WHATSAPP_AUDIO, MediaFilter.JUNK_IMAGES, MediaFilter.SOCIAL_VIDEOS -> false
             }
         }
     }
@@ -738,6 +749,36 @@ private fun PidoScreen(
         sensitiveData?.findings?.mapNotNull { finding -> mediaByUri[finding.uri]?.let { finding to it } }
             ?.sortedByDescending { it.first.foundAt }
     }
+    // "Non foto" e "Video social": già spuntati per l'eliminazione (salvo diversa scelta).
+    val junkData by produceState<Map<String, JunkStore.Entry>?>(initialValue = null, junkStatus.stamp) {
+        value = withContext(Dispatchers.IO) { JunkStore.load(context) }
+    }
+    val junkMarks = remember { mutableStateMapOf<String, Boolean>() }
+    var junkReason by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(filter) { junkReason = null }
+    val junkAll = remember(junkData, mediaByUri) {
+        junkData?.mapNotNull { (uri, entry) ->
+            if (entry.reasons.isEmpty()) null else mediaByUri[uri]?.takeIf { entry.signature == JunkStore.signatureOf(it) }?.let { it to entry }
+        }
+    }
+    val junkOfFilter = remember(junkAll, filter) {
+        junkAll?.filter { (file, _) -> if (filter == MediaFilter.SOCIAL_VIDEOS) file.kind == "video" else file.kind == "image" }
+            ?.sortedWith(compareBy<Pair<MediaFile, JunkStore.Entry>>({ if (it.second.preselect) 0 else 1 }, { -it.first.dateAdded }))
+    }
+    val junkReasons = remember(junkOfFilter) {
+        junkOfFilter.orEmpty().flatMap { it.second.reasons }.groupingBy { it }.eachCount().toList().sortedByDescending { it.second }
+    }
+    val junkShown = remember(junkOfFilter, junkReason) { junkOfFilter?.filter { junkReason == null || junkReason in it.second.reasons } }
+    val junkBatchers = remember { HashMap<String, StableBatcher<String>>() }
+    val junkBatches = remember(junkShown, filter, junkReason) {
+        junkShown?.let { list -> junkBatchers.getOrPut("$filter|$junkReason") { StableBatcher() }.split(list, JUNK_PER_BATCH) { it.first.uri } }
+    }
+    fun isJunkMarked(file: MediaFile) = junkMarks[file.uri] ?: (junkData?.get(file.uri)?.preselect == true)
+    val junkCurrentBatch = junkBatches?.let { list -> list.firstOrNull { it.number == visibleBatch } ?: list.firstOrNull() }
+    val junkBatchToDelete = junkCurrentBatch?.items.orEmpty().map { it.first }.filter(::isJunkMarked)
+    val junkAllToDelete = junkShown.orEmpty().map { it.first }.filter(::isJunkMarked)
+    var junkViewer by remember { mutableStateOf<Pair<List<MediaFile>, Int>?>(null) }
+
     // Spunte "elimina" nelle sezioni Sensibili e audio; menu del tocco lungo (condividi, apri, elimina).
     val deleteMarks = remember { mutableStateMapOf<String, Boolean>() }
     var menuTarget by remember { mutableStateOf<Pair<MediaFile, (() -> Unit)?>?>(null) }
@@ -756,6 +797,35 @@ private fun PidoScreen(
         Surface(color = Color.White, shadowElevation = 12.dp) {
             Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp)) {
                 FreedSpaceBar(deleteProgress, freedTotal, freeSpace)
+                if (filter == MediaFilter.JUNK_IMAGES || filter == MediaFilter.SOCIAL_VIDEOS) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.padding(top = 8.dp)) {
+                        Button(
+                            onClick = { onDeleteClick(junkBatchToDelete, "Scaglione ${junkCurrentBatch?.number} · $categoryName") },
+                            enabled = junkBatchToDelete.isNotEmpty() && deleteProgress?.finished != false,
+                            modifier = Modifier.weight(1f).height(56.dp),
+                            shape = RoundedCornerShape(16.dp),
+                            contentPadding = PaddingValues(horizontal = 8.dp)
+                        ) {
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                Text("Scaglione ${junkCurrentBatch?.number ?: ""}: ${junkBatchToDelete.size}", fontWeight = FontWeight.SemiBold, maxLines = 1)
+                                Text(formatSize(junkBatchToDelete.sumOf { it.sizeBytes }), style = MaterialTheme.typography.labelSmall, maxLines = 1)
+                            }
+                        }
+                        Button(
+                            onClick = { onDeleteClick(junkAllToDelete, "Tutti gli spuntati · $categoryName" + (junkReason?.let { " · $it" } ?: "")) },
+                            enabled = junkAllToDelete.isNotEmpty() && deleteProgress?.finished != false,
+                            colors = ButtonDefaults.buttonColors(containerColor = DeleteRed, contentColor = Color.White),
+                            modifier = Modifier.weight(1f).height(56.dp),
+                            shape = RoundedCornerShape(16.dp),
+                            contentPadding = PaddingValues(horizontal = 8.dp)
+                        ) {
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                Text("Tutti: ${junkAllToDelete.size}", fontWeight = FontWeight.SemiBold, maxLines = 1)
+                                Text(formatSize(junkAllToDelete.sumOf { it.sizeBytes }), style = MaterialTheme.typography.labelSmall, maxLines = 1)
+                            }
+                        }
+                    }
+                }
                 if (filter == MediaFilter.SENSITIVE || filter == MediaFilter.CHILD || filter == MediaFilter.WHATSAPP_AUDIO) {
                     Button(
                         onClick = { onDeleteClick(sectionToDelete, "Categoria $categoryName") },
@@ -775,7 +845,7 @@ private fun PidoScreen(
                         shape = RoundedCornerShape(14.dp)
                     ) { Text("Sposta ${audioToSave.size} audio in “${GalleryHelper.AUDIO_ALBUM}”", color = Sage, fontWeight = FontWeight.SemiBold) }
                 }
-                if (filter != MediaFilter.CHILD && filter != MediaFilter.WHATSAPP_AUDIO && filter != MediaFilter.SENSITIVE) Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.padding(top = 8.dp)) {
+                if (filter !in setOf(MediaFilter.CHILD, MediaFilter.WHATSAPP_AUDIO, MediaFilter.SENSITIVE, MediaFilter.JUNK_IMAGES, MediaFilter.SOCIAL_VIDEOS)) Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.padding(top = 8.dp)) {
                     Button(
                         onClick = { onDeleteClick(batchCandidates, if (batches.size > 1) "Scaglione ${currentBatch?.number}" else "Categoria $categoryName") },
                         enabled = batchCandidates.isNotEmpty() && deleteProgress?.finished != false,
@@ -909,6 +979,33 @@ private fun PidoScreen(
                 }
             }
             when {
+                filter == MediaFilter.JUNK_IMAGES || filter == MediaFilter.SOCIAL_VIDEOS -> junkGridItems(
+                    keyPrefix = if (filter == MediaFilter.JUNK_IMAGES) "j" else "v",
+                    title = if (filter == MediaFilter.JUNK_IMAGES) "Immagini che non sono foto" else "Video scaricati dai social",
+                    description = if (filter == MediaFilter.JUNK_IMAGES)
+                        "Meme, buongiornissimi, GIF, disegni e grafiche, immagini sfocate o tutte nere, prodotti, oggetti e panorami senza persone. Riconosciuti sul telefono, senza internet. Partono spuntati per l’eliminazione, tranne oggetti e panorami fotografati con la fotocamera."
+                    else
+                        "Video non girati con la fotocamera, con scritte o loghi sovrimpressi (TikTok, Reels, @nomi…) o con musica in sottofondo. Partono spuntati per l’eliminazione.",
+                    status = junkStatus,
+                    batches = junkBatches,
+                    totalFiles = junkShown?.size ?: 0,
+                    reasons = junkReasons,
+                    selectedReason = junkReason,
+                    onReasonChange = { junkReason = it },
+                    isMarked = ::isJunkMarked,
+                    onMarkChange = { file, value -> junkMarks[file.uri] = value },
+                    onOpen = { file ->
+                        val list = junkShown.orEmpty().map { it.first }
+                        junkViewer = list to list.indexOfFirst { it.uri == file.uri }.coerceAtLeast(0)
+                    },
+                    onMenu = { file ->
+                        menuTarget = file to {
+                            val list = junkShown.orEmpty().map { it.first }
+                            junkViewer = list to list.indexOfFirst { it.uri == file.uri }.coerceAtLeast(0)
+                        }
+                    },
+                    onAnalyze = { JunkWorker.enqueue(context) }
+                )
                 filter == MediaFilter.CHILD -> audioSectionItems(
                     keyPrefix = "child",
                     title = "Audio con bambini",
@@ -1133,6 +1230,19 @@ private fun PidoScreen(
             onDelete = { files, scope -> onDeleteClick(files, scope) },
             onMove = { files, scope -> onMoveHidden(files, scope) },
             onDismiss = { showHiddenGrid = false }
+        )
+    }
+    junkViewer?.let { (files, start) ->
+        MediaViewer(
+            files = files,
+            startIndex = start,
+            isKept = { !isJunkMarked(it) },
+            isSuggested = { false },
+            details = { file -> junkData?.get(file.uri)?.reasons?.joinToString(" · ").orEmpty() + " · ${formatSize(file.sizeBytes)}" },
+            onKeepChange = { file, keep -> junkMarks[file.uri] = !keep },
+            onDismiss = { junkViewer = null },
+            onWhatsApp = { ShareHelper.shareToWhatsApp(context, it) },
+            onShare = { ShareHelper.share(context, listOf(it)) }
         )
     }
     menuTarget?.let { (file, open) ->
