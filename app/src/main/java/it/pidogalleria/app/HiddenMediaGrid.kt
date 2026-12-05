@@ -200,13 +200,13 @@ internal fun HiddenMediaGrid(
                             Button(
                                 onClick = { armNext(); onDelete(toDelete, scopeLabel) },
                                 enabled = toDelete.isNotEmpty() && !busy,
-                                colors = ButtonDefaults.buttonColors(containerColor = DeleteRed, contentColor = Color.White),
+                                colors = ButtonDefaults.buttonColors(containerColor = BatchOrange, contentColor = Color.White),
                                 shape = RoundedCornerShape(14.dp),
                                 contentPadding = PaddingValues(horizontal = 10.dp),
                                 modifier = Modifier.weight(1f).height(48.dp)
                             ) {
                                 Icon(Icons.Default.DeleteOutline, contentDescription = null)
-                                Text(" Elimina ${toDelete.size}", fontWeight = FontWeight.SemiBold, maxLines = 1)
+                                Text(" Cancella ${toDelete.size}", fontWeight = FontWeight.SemiBold, maxLines = 1)
                             }
                             Button(
                                 onClick = { armNext(); onMove(toMove, scopeLabel) },
@@ -228,7 +228,7 @@ internal fun HiddenMediaGrid(
                                 shape = RoundedCornerShape(14.dp),
                                 contentPadding = PaddingValues(horizontal = 8.dp),
                                 modifier = Modifier.weight(1f).height(44.dp)
-                            ) { Text("Elimina tutti: ${allDelete.size}", color = DeleteRed, fontWeight = FontWeight.SemiBold, maxLines = 1) }
+                            ) { Text("Cancella tutti: ${allDelete.size}", color = DeleteRed, fontWeight = FontWeight.SemiBold, maxLines = 1) }
                             OutlinedButton(
                                 onClick = { scrollTarget = null; onMove(allMove, "Tutti i segnati fuori galleria") },
                                 enabled = allMove.isNotEmpty(),

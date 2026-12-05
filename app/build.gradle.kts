@@ -13,8 +13,8 @@ android {
         applicationId = "it.pidogalleria.app"
         minSdk = 30
         targetSdk = 35
-        versionCode = 15
-        versionName = "2.3.0"
+        versionCode = 16
+        versionName = "2.3.1"
     }
 
     // Firma della versione release: se nei segreti di GitHub c'è una chiave (RELEASE_KEYSTORE_*)

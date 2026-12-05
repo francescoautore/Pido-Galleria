@@ -914,14 +914,15 @@ private fun PidoScreen(
                                 scrollTarget = nextBatchKey(junkBatches.orEmpty().map { it.number }, junkCurrentBatch?.number) { "$prefix-$it-h" }
                                 onDeleteClick(junkBatchToDelete, "Scaglione ${junkCurrentBatch?.number} · $categoryName")
                             },
+                            colors = ButtonDefaults.buttonColors(containerColor = BatchOrange, contentColor = Color.White),
                             enabled = junkBatchToDelete.isNotEmpty() && deleteProgress?.finished != false,
                             modifier = Modifier.weight(1f).height(56.dp),
                             shape = RoundedCornerShape(16.dp),
                             contentPadding = PaddingValues(horizontal = 8.dp)
                         ) {
                             Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                Text("Scaglione ${junkCurrentBatch?.number ?: ""}: ${junkBatchToDelete.size}", fontWeight = FontWeight.SemiBold, maxLines = 1)
-                                Text(formatSize(junkBatchToDelete.sumOf { it.sizeBytes }), style = MaterialTheme.typography.labelSmall, maxLines = 1)
+                                Text("Cancella scaglione ${junkCurrentBatch?.number ?: ""}", fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text("${junkBatchToDelete.size} file · ${formatSize(junkBatchToDelete.sumOf { it.sizeBytes })}", style = MaterialTheme.typography.labelSmall, maxLines = 1)
                             }
                         }
                         Button(
@@ -933,8 +934,8 @@ private fun PidoScreen(
                             contentPadding = PaddingValues(horizontal = 8.dp)
                         ) {
                             Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                Text("Tutti: ${junkAllToDelete.size}", fontWeight = FontWeight.SemiBold, maxLines = 1)
-                                Text(formatSize(junkAllToDelete.sumOf { it.sizeBytes }), style = MaterialTheme.typography.labelSmall, maxLines = 1)
+                                Text("Cancella tutti", fontWeight = FontWeight.Bold, maxLines = 1)
+                                Text("${junkAllToDelete.size} file · ${formatSize(junkAllToDelete.sumOf { it.sizeBytes })}", style = MaterialTheme.typography.labelSmall, maxLines = 1)
                             }
                         }
                     }
@@ -948,7 +949,7 @@ private fun PidoScreen(
                         shape = RoundedCornerShape(16.dp)
                     ) {
                         Icon(Icons.Default.DeleteOutline, contentDescription = null)
-                        Text("  Elimina ${sectionToDelete.size} spuntati (${formatSize(sectionToDelete.sumOf { it.sizeBytes })})", fontWeight = FontWeight.SemiBold)
+                        Text("  Cancella ${sectionToDelete.size} spuntati (${formatSize(sectionToDelete.sumOf { it.sizeBytes })})", fontWeight = FontWeight.SemiBold)
                     }
                 }
                 if (audioToSave.isNotEmpty()) {
@@ -964,14 +965,15 @@ private fun PidoScreen(
                             scrollTarget = nextBatchKey(batches.map { it.number }, currentBatch?.number) { "b-$it" }
                             onDeleteClick(batchCandidates, if (batches.size > 1) "Scaglione ${currentBatch?.number}" else "Categoria $categoryName")
                         },
+                        colors = ButtonDefaults.buttonColors(containerColor = BatchOrange, contentColor = Color.White),
                         enabled = batchCandidates.isNotEmpty() && deleteProgress?.finished != false,
                         modifier = Modifier.weight(1f).height(56.dp),
                         shape = RoundedCornerShape(16.dp),
                         contentPadding = PaddingValues(horizontal = 8.dp)
                     ) {
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            Text(if (batches.size > 1) "Scaglione ${currentBatch?.number}: ${batchCandidates.size}" else "Elimina ${batchCandidates.size}", fontWeight = FontWeight.SemiBold, maxLines = 1)
-                            Text(formatSize(batchCandidates.sumOf { it.sizeBytes }), style = MaterialTheme.typography.labelSmall, maxLines = 1)
+                            Text(if (batches.size > 1) "Cancella scaglione ${currentBatch?.number}" else "Cancella", fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text("${batchCandidates.size} file · ${formatSize(batchCandidates.sumOf { it.sizeBytes })}", style = MaterialTheme.typography.labelSmall, maxLines = 1)
                         }
                     }
                     Button(
@@ -983,8 +985,8 @@ private fun PidoScreen(
                         contentPadding = PaddingValues(horizontal = 8.dp)
                     ) {
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            Text("Tutti · $categoryName: $totalCandidates", fontWeight = FontWeight.SemiBold, maxLines = 1)
-                            Text(formatSize(allCandidates.sumOf { it.sizeBytes }), style = MaterialTheme.typography.labelSmall, maxLines = 1)
+                            Text("Cancella tutti · $categoryName", fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text("$totalCandidates file · ${formatSize(allCandidates.sumOf { it.sizeBytes })}", style = MaterialTheme.typography.labelSmall, maxLines = 1)
                         }
                     }
                 }
@@ -1428,6 +1430,9 @@ private fun BatchHeader(number: Int, first: Boolean, groupCount: Int, candidates
 
 internal const val INACTIVE_ALPHA = 0.45f
 
+/** Arancione del pulsante "Cancella scaglione" e dello scaglione a cui si riferisce. */
+internal val BatchOrange = Color(0xFFE67E22)
+
 /**
  * Intestazione di uno scaglione. Quello attivo (il primo visibile sullo schermo, a cui si
  * riferisce il pulsante in basso) è verde pieno; gli altri sono grigi.
@@ -1438,9 +1443,9 @@ internal fun ActiveBatchCard(
     actions: @Composable () -> Unit = {}
 ) {
     Card(
-        colors = CardDefaults.cardColors(containerColor = if (active) Sage else Color(0xFFE4E2DC)),
+        colors = CardDefaults.cardColors(containerColor = if (active) BatchOrange else Color(0xFFE4E2DC)),
         shape = RoundedCornerShape(16.dp),
-        modifier = modifier.fillMaxWidth().then(if (active) Modifier.border(3.dp, Color(0xFF1F4535), RoundedCornerShape(16.dp)) else Modifier)
+        modifier = modifier.fillMaxWidth().then(if (active) Modifier.border(3.dp, Color(0xFFB34E00), RoundedCornerShape(16.dp)) else Modifier)
     ) {
         Row(Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp, top = 8.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
@@ -1448,7 +1453,7 @@ internal fun ActiveBatchCard(
                     if (active) "▶ Scaglione $number · attivo" else "Scaglione $number",
                     fontWeight = FontWeight.Bold, color = if (active) Color.White else Muted
                 )
-                Text(subtitle, color = if (active) Color(0xFFE1E8E1) else Muted, style = MaterialTheme.typography.bodySmall)
+                Text(subtitle, color = if (active) Color(0xFFFFF1E3) else Muted, style = MaterialTheme.typography.bodySmall)
                 if (active) {
                     Text("I pulsanti in basso agiscono su questo scaglione", color = Color.White, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold)
                 }
