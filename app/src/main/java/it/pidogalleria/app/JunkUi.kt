@@ -36,6 +36,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
@@ -70,7 +71,8 @@ internal fun LazyListScope.junkGridItems(
     onMarkChange: (MediaFile, Boolean) -> Unit,
     onOpen: (MediaFile) -> Unit,
     onMenu: (MediaFile) -> Unit,
-    onAnalyze: () -> Unit
+    onAnalyze: () -> Unit,
+    activeNumber: Int?
 ) {
     item(key = "$keyPrefix-status") {
         Card(colors = CardDefaults.cardColors(containerColor = Color.White), shape = RoundedCornerShape(18.dp)) {
@@ -112,30 +114,24 @@ internal fun LazyListScope.junkGridItems(
             }
             batches.forEach { batch ->
                 val number = batch.number
+                // Lo scaglione a cui si riferisce il pulsante in basso è evidenziato; gli altri attenuati.
+                val active = batches.size == 1 || number == activeNumber
                 item(key = "$keyPrefix-$number-h") {
                     val marked = batch.items.filter { isMarked(it.first) }
                     val allMarked = marked.size == batch.items.size
-                    Card(
-                        colors = CardDefaults.cardColors(containerColor = Color(0xFFE8EEE8)),
-                        shape = RoundedCornerShape(16.dp),
-                        modifier = Modifier.fillMaxWidth().padding(top = 14.dp, bottom = 8.dp)
+                    ActiveBatchCard(
+                        number = number,
+                        active = active,
+                        subtitle = "${batch.items.size} file · ${marked.size} da eliminare (${formatSize(marked.sumOf { it.first.sizeBytes })})",
+                        modifier = Modifier.padding(top = 14.dp, bottom = 8.dp)
                     ) {
-                        Row(Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp, top = 6.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Column(Modifier.weight(1f)) {
-                                Text("Scaglione $number", fontWeight = FontWeight.Bold)
-                                Text(
-                                    "${batch.items.size} file · ${marked.size} da eliminare (${formatSize(marked.sumOf { it.first.sizeBytes })})",
-                                    color = JunkMuted, style = MaterialTheme.typography.bodySmall
-                                )
-                            }
-                            TextButton(onClick = { batch.items.forEach { onMarkChange(it.first, !allMarked) } }) {
-                                Text(if (allMarked) "Togli tutte" else "Spunta tutte", color = JunkRed)
-                            }
+                        TextButton(onClick = { batch.items.forEach { onMarkChange(it.first, !allMarked) } }) {
+                            Text(if (allMarked) "Togli tutte" else "Spunta tutte", color = if (active) Color.White else JunkRed)
                         }
                     }
                 }
                 items(batch.items.chunked(3), key = { row -> "$keyPrefix-$number-r-${row.first().first.uri}" }) { row ->
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(Modifier.fillMaxWidth().alpha(if (active) 1f else INACTIVE_ALPHA), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         row.forEach { (file, entry) ->
                             JunkTile(file, entry, isMarked(file), Modifier.weight(1f), { onMarkChange(file, !isMarked(file)) }, { onOpen(file) }, { onMenu(file) })
                         }

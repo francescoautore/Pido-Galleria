@@ -67,6 +67,8 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.foundation.border
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -576,12 +578,15 @@ class MainActivity : ComponentActivity() {
 }
 
 
-private enum class MediaFilter { ALL, PHOTOS, SCREENSHOTS, JUNK_IMAGES, SENSITIVE, VIDEOS, SOCIAL_VIDEOS, AUDIO, WHATSAPP_AUDIO, CHILD, DOCUMENTS, NOTES, OTHER }
+private enum class MediaFilter { ALL, SIMILAR, PHOTOS, SCREENSHOTS, JUNK_IMAGES, SENSITIVE, VIDEOS, SOCIAL_VIDEOS, AUDIO, WHATSAPP_AUDIO, CHILD, DOCUMENTS, NOTES, OTHER }
 
 private val FILTER_LABELS = listOf(
-    MediaFilter.ALL to "Tutti", MediaFilter.PHOTOS to "Foto", MediaFilter.SCREENSHOTS to "Screenshot", MediaFilter.JUNK_IMAGES to "Non foto", MediaFilter.SENSITIVE to "Sensibili", MediaFilter.VIDEOS to "Video", MediaFilter.SOCIAL_VIDEOS to "Video social",
+    MediaFilter.ALL to "Doppioni", MediaFilter.SIMILAR to "Simili", MediaFilter.PHOTOS to "Foto", MediaFilter.SCREENSHOTS to "Screenshot", MediaFilter.JUNK_IMAGES to "Non foto", MediaFilter.SENSITIVE to "Sensibili", MediaFilter.VIDEOS to "Video", MediaFilter.SOCIAL_VIDEOS to "Video social",
     MediaFilter.AUDIO to "Audio", MediaFilter.WHATSAPP_AUDIO to "Audio di WhatsApp", MediaFilter.CHILD to "Audio con bambini", MediaFilter.DOCUMENTS to "Documenti", MediaFilter.NOTES to "Note", MediaFilter.OTHER to "Altri file"
 )
+
+/** Gruppi di file simili (non copie identiche): categoria "Simili". */
+private val SIMILAR_TYPES = setOf(GroupType.SIMILAR_PHOTO, GroupType.SIMILAR_VIDEO, GroupType.SIMILAR_AUDIO, GroupType.SIMILAR_NAME)
 
 /** Avanzamento di un'eliminazione, aggiornato file per file. */
 internal data class DeleteProgress(val done: Int, val total: Int, val freedBytes: Long, val finished: Boolean)
@@ -681,15 +686,18 @@ private fun PidoScreen(
         allGroups?.filter { group ->
             // Le note (Samsung Notes, Keep, …) hanno una categoria a parte e non compaiono nelle altre.
             val note = isNoteGroup(group)
+            // Doppioni (copie identiche) e simili stanno in categorie diverse.
+            val similar = group.type in SIMILAR_TYPES
             when (filter) {
-                MediaFilter.ALL -> !note
+                MediaFilter.ALL -> !note && !similar
+                MediaFilter.SIMILAR -> !note && similar
                 MediaFilter.NOTES -> note
-                MediaFilter.PHOTOS -> !note && group.kind == "image" && group.type != GroupType.SCREENSHOTS
+                MediaFilter.PHOTOS -> !note && !similar && group.kind == "image" && group.type != GroupType.SCREENSHOTS
                 MediaFilter.SCREENSHOTS -> !note && group.type == GroupType.SCREENSHOTS
-                MediaFilter.VIDEOS -> !note && group.kind == "video"
-                MediaFilter.AUDIO -> !note && group.kind == "audio"
-                MediaFilter.DOCUMENTS -> !note && group.kind == "document"
-                MediaFilter.OTHER -> !note && group.kind == "file"
+                MediaFilter.VIDEOS -> !note && !similar && group.kind == "video"
+                MediaFilter.AUDIO -> !note && !similar && group.kind == "audio"
+                MediaFilter.DOCUMENTS -> !note && !similar && group.kind == "document"
+                MediaFilter.OTHER -> !note && !similar && group.kind == "file"
                 MediaFilter.SENSITIVE, MediaFilter.CHILD, MediaFilter.WHATSAPP_AUDIO, MediaFilter.JUNK_IMAGES, MediaFilter.SOCIAL_VIDEOS -> false
             }
         }
@@ -1018,7 +1026,7 @@ private fun PidoScreen(
                             }
                         }
                     }
-                    if (hasSimilarPhotos) {
+                    if (hasSimilarPhotos && filter == MediaFilter.SIMILAR) {
                         Text("Foto simili: resta spuntata per l’eliminazione ogni foto tranne la migliore (più persone che guardano la fotocamera, poi più sorrisi, poi definizione).", color = Muted, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 10.dp))
                         analysisProgress?.let { (done, total) ->
                             LinearProgressIndicator(progress = { if (total == 0) 0f else done.toFloat() / total }, modifier = Modifier.fillMaxWidth().padding(top = 8.dp), color = Sage)
@@ -1074,7 +1082,8 @@ private fun PidoScreen(
                             junkViewer = list to list.indexOfFirst { it.uri == file.uri }.coerceAtLeast(0)
                         }
                     },
-                    onAnalyze = { JunkWorker.enqueue(context) }
+                    onAnalyze = { JunkWorker.enqueue(context) },
+                    activeNumber = junkCurrentBatch?.number
                 )
                 filter == MediaFilter.CHILD -> audioSectionItems(
                     keyPrefix = "child",
@@ -1163,6 +1172,9 @@ private fun PidoScreen(
                 }
                 else -> batches.forEachIndexed { position, batch ->
                     val batchIndex = batch.number
+                    // Lo scaglione a cui si riferisce il pulsante in basso è evidenziato; gli altri sono attenuati.
+                    val active = batches.size == 1 || batchIndex == currentBatch?.number
+                    val itemAlpha = if (active) 1f else INACTIVE_ALPHA
                     if (batches.size > 1) {
                         item(key = "b-$batchIndex", contentType = "batch-header") {
                             val checked = candidatesByBatch[batchIndex].orEmpty()
@@ -1171,7 +1183,8 @@ private fun PidoScreen(
                                 first = position == 0,
                                 groupCount = batch.items.size,
                                 candidates = checked.size,
-                                candidateBytes = checked.sumOf { it.sizeBytes }
+                                candidateBytes = checked.sumOf { it.sizeBytes },
+                                active = active
                             )
                         }
                     }
@@ -1180,14 +1193,14 @@ private fun PidoScreen(
                         // di file viene disegnato solo per la parte visibile sullo schermo.
                         val shown = minOf(group.files.size, visibleCounts[group.id] ?: INITIAL_FILES_PER_GROUP)
                         item(key = "g-$batchIndex-${group.id}", contentType = "group-header") {
-                            GroupHeader(group)
+                            Box(Modifier.alpha(itemAlpha)) { GroupHeader(group) }
                         }
                         itemsIndexed(
                             group.files.subList(0, shown),
                             key = { _, file -> "f-$batchIndex-${group.id}-${file.uri}" },
                             contentType = { _, _ -> "file-row" }
                         ) { index, file ->
-                            FileRow(
+                            Box(Modifier.alpha(itemAlpha)) { FileRow(
                                 group = group,
                                 file = file,
                                 keep = isKept(group, file),
@@ -1209,16 +1222,18 @@ private fun PidoScreen(
                                         else -> null
                                     }
                                 }
-                            )
+                            ) }
                         }
                         item(key = "e-$batchIndex-${group.id}", contentType = "group-footer") {
                             val checked = group.files.filterNot { isKept(group, it) }
-                            GroupFooter(
-                                hidden = group.files.size - shown,
-                                checkedCount = checked.size,
-                                onShowMore = { visibleCounts = visibleCounts + (group.id to shown + MORE_FILES_STEP) },
-                                onDelete = { onDeleteClick(checked, "Gruppo “${group.label}”") }
-                            )
+                            Box(Modifier.alpha(itemAlpha)) {
+                                GroupFooter(
+                                    hidden = group.files.size - shown,
+                                    checkedCount = checked.size,
+                                    onShowMore = { visibleCounts = visibleCounts + (group.id to shown + MORE_FILES_STEP) },
+                                    onDelete = { onDeleteClick(checked, "Gruppo “${group.label}”") }
+                                )
+                            }
                         }
                     }
                 }
@@ -1339,18 +1354,43 @@ private fun PidoScreen(
 }
 
 @Composable
-private fun BatchHeader(number: Int, first: Boolean, groupCount: Int, candidates: Int, candidateBytes: Long) {
+private fun BatchHeader(number: Int, first: Boolean, groupCount: Int, candidates: Int, candidateBytes: Long, active: Boolean) {
+    ActiveBatchCard(
+        number = number,
+        active = active,
+        subtitle = "${if (groupCount == 1) "1 gruppo" else "$groupCount gruppi"} · $candidates file spuntati per l’eliminazione (${formatSize(candidateBytes)})",
+        modifier = Modifier.padding(top = if (first) 0.dp else 10.dp, bottom = 12.dp)
+    )
+}
+
+internal const val INACTIVE_ALPHA = 0.45f
+
+/**
+ * Intestazione di uno scaglione. Quello attivo (il primo visibile sullo schermo, a cui si
+ * riferisce il pulsante in basso) è verde pieno; gli altri sono grigi.
+ */
+@Composable
+internal fun ActiveBatchCard(
+    number: Int, active: Boolean, subtitle: String, modifier: Modifier = Modifier,
+    actions: @Composable () -> Unit = {}
+) {
     Card(
-        colors = CardDefaults.cardColors(containerColor = Color(0xFFE8EEE8)),
+        colors = CardDefaults.cardColors(containerColor = if (active) Sage else Color(0xFFE4E2DC)),
         shape = RoundedCornerShape(16.dp),
-        modifier = Modifier.fillMaxWidth().padding(top = if (first) 0.dp else 10.dp, bottom = 12.dp)
+        modifier = modifier.fillMaxWidth().then(if (active) Modifier.border(3.dp, Color(0xFF1F4535), RoundedCornerShape(16.dp)) else Modifier)
     ) {
-        Column(Modifier.fillMaxWidth().padding(12.dp)) {
-            Text("Scaglione $number", fontWeight = FontWeight.Bold)
-            Text(
-                "${if (groupCount == 1) "1 gruppo" else "$groupCount gruppi"} · $candidates file spuntati per l’eliminazione (${formatSize(candidateBytes)})",
-                color = Muted, style = MaterialTheme.typography.bodySmall
-            )
+        Row(Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp, top = 8.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text(
+                    if (active) "▶ Scaglione $number · attivo" else "Scaglione $number",
+                    fontWeight = FontWeight.Bold, color = if (active) Color.White else Muted
+                )
+                Text(subtitle, color = if (active) Color(0xFFE1E8E1) else Muted, style = MaterialTheme.typography.bodySmall)
+                if (active) {
+                    Text("I pulsanti in basso agiscono su questo scaglione", color = Color.White, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold)
+                }
+            }
+            actions()
         }
     }
 }

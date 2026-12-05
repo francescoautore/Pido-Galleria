@@ -42,6 +42,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
@@ -141,25 +142,26 @@ internal fun HiddenMediaGrid(
                     }
                     batches.forEachIndexed { position, batch ->
                         val number = batch.number
+                        // Lo scaglione a cui si riferiscono i pulsanti in basso è evidenziato; gli altri attenuati.
+                        val active = batches.size == 1 || number == currentBatch?.number
                         item(key = "h-$number", span = { GridItemSpan(maxLineSpan) }, contentType = "batch-header") {
                             val marked = batch.items.filter { actionOf(it) == HiddenAction.DELETE }
                             val moving = batch.items.count { actionOf(it) == HiddenAction.MOVE }
-                            Column(Modifier.fillMaxWidth().padding(start = 4.dp, end = 4.dp, top = if (position == 0) 4.dp else 22.dp, bottom = 6.dp)) {
-                                Text("Scaglione $number", fontWeight = FontWeight.Bold)
-                                Text(
-                                    "${batch.items.size} file · ${marked.size} da eliminare (${formatSize(marked.sumOf { it.sizeBytes })}) · $moving in galleria",
-                                    color = GridMuted, style = MaterialTheme.typography.bodySmall
-                                )
-                            }
+                            ActiveBatchCard(
+                                number = number,
+                                active = active,
+                                subtitle = "${batch.items.size} file · ${marked.size} da eliminare (${formatSize(marked.sumOf { it.sizeBytes })}) · $moving in galleria",
+                                modifier = Modifier.padding(start = 2.dp, end = 2.dp, top = if (position == 0) 4.dp else 18.dp, bottom = 6.dp)
+                            )
                         }
                         items(batch.items, key = { file -> "t-$number-${file.uri}" }, contentType = { "tile" }) { file ->
-                            HiddenTile(
+                            Box(Modifier.alpha(if (active) 1f else INACTIVE_ALPHA)) { HiddenTile(
                                 file = file,
                                 action = actionOf(file),
                                 onTap = { onTap(file) },
                                 onDoubleTap = { onDoubleTap(file) },
                                 onLongPress = { onMenu(file, indexOfUri[file.uri] ?: 0) }
-                            )
+                            ) }
                         }
                     }
                     item(key = "bottom", span = { GridItemSpan(maxLineSpan) }) { Box(Modifier.height(12.dp)) }
