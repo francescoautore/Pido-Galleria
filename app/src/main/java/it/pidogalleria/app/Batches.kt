@@ -30,3 +30,38 @@ internal class StableBatcher<K> {
         return byNumber.map { (number, list) -> Batch(number, list) }
     }
 }
+
+/**
+ * Porta in cima allo schermo l'elemento con la chiave data (di solito l'intestazione dello
+ * scaglione successivo). Gli elementi fuori schermo non hanno indice noto: si scorre a passi
+ * finché la chiave compare, prima in avanti e poi indietro.
+ */
+internal suspend fun androidx.compose.foundation.lazy.LazyListState.scrollToKey(key: Any, maxSteps: Int = 300): Boolean {
+    fun find() = layoutInfo.visibleItemsInfo.firstOrNull { it.key == key }?.index
+    for (direction in listOf(1f, -1f)) {
+        var steps = 0
+        while (steps++ < maxSteps) {
+            find()?.let { index ->
+                animateScrollToItem(index)
+                return true
+            }
+            if (scrollBy(layoutInfo.viewportSize.height * 0.8f * direction) == 0f) break
+        }
+    }
+    return false
+}
+
+internal suspend fun androidx.compose.foundation.lazy.grid.LazyGridState.scrollToKey(key: Any, maxSteps: Int = 300): Boolean {
+    fun find() = layoutInfo.visibleItemsInfo.firstOrNull { it.key == key }?.index
+    for (direction in listOf(1f, -1f)) {
+        var steps = 0
+        while (steps++ < maxSteps) {
+            find()?.let { index ->
+                animateScrollToItem(index)
+                return true
+            }
+            if (scrollBy(layoutInfo.viewportSize.height * 0.8f * direction) == 0f) break
+        }
+    }
+    return false
+}

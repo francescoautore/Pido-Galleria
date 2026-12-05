@@ -38,6 +38,10 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import kotlinx.coroutines.delay
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
@@ -107,6 +111,23 @@ internal fun HiddenMediaGrid(
         val allDelete = files.filter { actionOf(it) == HiddenAction.DELETE }
         val allMove = files.filter { actionOf(it) == HiddenAction.MOVE }
         val busy = deleteProgress?.finished == false
+        // Dopo "Elimina" o "In galleria" sullo scaglione, lo schermo va all'inizio del successivo.
+        var scrollTarget by remember { mutableStateOf<Pair<String, Long>?>(null) }
+        LaunchedEffect(files) {
+            val (key, since) = scrollTarget ?: return@LaunchedEffect
+            if (System.currentTimeMillis() - since > 15 * 60_000L) {
+                scrollTarget = null
+                return@LaunchedEffect
+            }
+            delay(300)
+            gridState.scrollToKey(key)
+            scrollTarget = null
+        }
+        fun armNext() {
+            val numbers = batches.map { it.number }
+            val position = numbers.indexOf(currentBatch?.number ?: return)
+            scrollTarget = numbers.getOrNull(position + 1)?.let { "h-$it" to System.currentTimeMillis() }
+        }
         val scopeLabel = if (batches.size > 1) "Scaglione ${currentBatch?.number} fuori galleria" else "Foto e video fuori galleria"
 
         Surface(color = GridPaper, modifier = Modifier.fillMaxSize()) {
@@ -177,7 +198,7 @@ internal fun HiddenMediaGrid(
                         }
                         Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.padding(top = 6.dp)) {
                             Button(
-                                onClick = { onDelete(toDelete, scopeLabel) },
+                                onClick = { armNext(); onDelete(toDelete, scopeLabel) },
                                 enabled = toDelete.isNotEmpty() && !busy,
                                 colors = ButtonDefaults.buttonColors(containerColor = DeleteRed, contentColor = Color.White),
                                 shape = RoundedCornerShape(14.dp),
@@ -188,7 +209,7 @@ internal fun HiddenMediaGrid(
                                 Text(" Elimina ${toDelete.size}", fontWeight = FontWeight.SemiBold, maxLines = 1)
                             }
                             Button(
-                                onClick = { onMove(toMove, scopeLabel) },
+                                onClick = { armNext(); onMove(toMove, scopeLabel) },
                                 enabled = toMove.isNotEmpty(),
                                 colors = ButtonDefaults.buttonColors(containerColor = GridSage, contentColor = Color.White),
                                 shape = RoundedCornerShape(14.dp),
@@ -202,14 +223,14 @@ internal fun HiddenMediaGrid(
                         // Tutti gli spuntati della categoria, in tutti gli scaglioni.
                         Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.padding(top = 6.dp)) {
                             OutlinedButton(
-                                onClick = { onDelete(allDelete, "Tutti gli spuntati fuori galleria") },
+                                onClick = { scrollTarget = null; onDelete(allDelete, "Tutti gli spuntati fuori galleria") },
                                 enabled = allDelete.isNotEmpty() && !busy,
                                 shape = RoundedCornerShape(14.dp),
                                 contentPadding = PaddingValues(horizontal = 8.dp),
                                 modifier = Modifier.weight(1f).height(44.dp)
                             ) { Text("Elimina tutti: ${allDelete.size}", color = DeleteRed, fontWeight = FontWeight.SemiBold, maxLines = 1) }
                             OutlinedButton(
-                                onClick = { onMove(allMove, "Tutti i segnati fuori galleria") },
+                                onClick = { scrollTarget = null; onMove(allMove, "Tutti i segnati fuori galleria") },
                                 enabled = allMove.isNotEmpty(),
                                 shape = RoundedCornerShape(14.dp),
                                 contentPadding = PaddingValues(horizontal = 8.dp),

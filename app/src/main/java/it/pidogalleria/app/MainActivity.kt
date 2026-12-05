@@ -883,6 +883,22 @@ private fun PidoScreen(
     val sectionToDelete = sectionFiles.filter { deleteMarks[it.uri] == true }.distinctBy { it.uri }
     var showPasswords by remember { mutableStateOf(false) }
     var showRestartConfirm by remember { mutableStateOf(false) }
+    // Dopo un'azione con i pulsanti in basso su uno scaglione, lo schermo va all'inizio del successivo.
+    var scrollTarget by remember { mutableStateOf<Pair<String, Long>?>(null) }
+    LaunchedEffect(groups, junkShown, sensitiveFindings, childFiles, whatsAppFiles) {
+        val (key, since) = scrollTarget ?: return@LaunchedEffect
+        if (System.currentTimeMillis() - since > 15 * 60_000L) {
+            scrollTarget = null
+            return@LaunchedEffect
+        }
+        delay(300)
+        listState.scrollToKey(key)
+        scrollTarget = null
+    }
+    fun nextBatchKey(numbers: List<Int>, current: Int?, keyOf: (Int) -> String): Pair<String, Long>? {
+        val position = numbers.indexOf(current ?: return null)
+        return numbers.getOrNull(position + 1)?.let { keyOf(it) to System.currentTimeMillis() }
+    }
     var showNoteWarning by remember { mutableStateOf(false) }
     var sensitiveViewer by remember { mutableStateOf<MediaFile?>(null) }
 
@@ -893,7 +909,11 @@ private fun PidoScreen(
                 if (filter == MediaFilter.JUNK_IMAGES || filter == MediaFilter.SOCIAL_VIDEOS) {
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.padding(top = 8.dp)) {
                         Button(
-                            onClick = { onDeleteClick(junkBatchToDelete, "Scaglione ${junkCurrentBatch?.number} · $categoryName") },
+                            onClick = {
+                                val prefix = if (filter == MediaFilter.JUNK_IMAGES) "j" else "v"
+                                scrollTarget = nextBatchKey(junkBatches.orEmpty().map { it.number }, junkCurrentBatch?.number) { "$prefix-$it-h" }
+                                onDeleteClick(junkBatchToDelete, "Scaglione ${junkCurrentBatch?.number} · $categoryName")
+                            },
                             enabled = junkBatchToDelete.isNotEmpty() && deleteProgress?.finished != false,
                             modifier = Modifier.weight(1f).height(56.dp),
                             shape = RoundedCornerShape(16.dp),
@@ -905,7 +925,7 @@ private fun PidoScreen(
                             }
                         }
                         Button(
-                            onClick = { onDeleteClick(junkAllToDelete, "Tutti gli spuntati · $categoryName" + (junkReason?.let { " · $it" } ?: "")) },
+                            onClick = { scrollTarget = null; onDeleteClick(junkAllToDelete, "Tutti gli spuntati · $categoryName" + (junkReason?.let { " · $it" } ?: "")) },
                             enabled = junkAllToDelete.isNotEmpty() && deleteProgress?.finished != false,
                             colors = ButtonDefaults.buttonColors(containerColor = DeleteRed, contentColor = Color.White),
                             modifier = Modifier.weight(1f).height(56.dp),
@@ -940,7 +960,10 @@ private fun PidoScreen(
                 }
                 if (filter !in setOf(MediaFilter.CHILD, MediaFilter.WHATSAPP_AUDIO, MediaFilter.SENSITIVE, MediaFilter.JUNK_IMAGES, MediaFilter.SOCIAL_VIDEOS)) Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.padding(top = 8.dp)) {
                     Button(
-                        onClick = { onDeleteClick(batchCandidates, if (batches.size > 1) "Scaglione ${currentBatch?.number}" else "Categoria $categoryName") },
+                        onClick = {
+                            scrollTarget = nextBatchKey(batches.map { it.number }, currentBatch?.number) { "b-$it" }
+                            onDeleteClick(batchCandidates, if (batches.size > 1) "Scaglione ${currentBatch?.number}" else "Categoria $categoryName")
+                        },
                         enabled = batchCandidates.isNotEmpty() && deleteProgress?.finished != false,
                         modifier = Modifier.weight(1f).height(56.dp),
                         shape = RoundedCornerShape(16.dp),
@@ -952,7 +975,7 @@ private fun PidoScreen(
                         }
                     }
                     Button(
-                        onClick = { onDeleteClick(allCandidates, "Tutti gli spuntati della categoria $categoryName") },
+                        onClick = { scrollTarget = null; onDeleteClick(allCandidates, "Tutti gli spuntati della categoria $categoryName") },
                         enabled = allCandidates.isNotEmpty() && deleteProgress?.finished != false,
                         colors = ButtonDefaults.buttonColors(containerColor = DeleteRed, contentColor = Color.White),
                         modifier = Modifier.weight(1f).height(56.dp),

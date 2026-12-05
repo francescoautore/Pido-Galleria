@@ -29,6 +29,7 @@ App Android che indicizza copie e somiglianze tra foto, audio, documenti e altri
 - In ogni anteprima ci sono **WhatsApp** (invio diretto) e **Condividi**.
 - **Tocco lungo** su un’immagine, un video, un audio o un file: menu per **condividerlo** (WhatsApp, Instagram, Telegram…), aprirlo o eliminarlo.
 - Si può **eliminare in tutte le categorie**: anche in Sensibili, Audio di WhatsApp e Audio con bambini c’è una spunta “Elimina” per ogni elemento (con “Spunta tutte” per categoria o scaglione) e il pulsante in basso.
+- Dopo un’azione con i pulsanti in basso su uno scaglione (elimina, sposta in galleria), lo schermo scorre da solo all’inizio dello **scaglione successivo**.
 - **Ferma** interrompe la scansione e tutte le analisi in background (riprendono con la prossima scansione); **Ricomincia da capo** cancella i risultati calcolati e rifà una scansione completa, senza toccare i file.
 - Lo **scaglione attivo** (il primo visibile sullo schermo, su cui agiscono i pulsanti in basso) è evidenziato in verde; gli altri sono attenuati.
 - **Doppioni** (copie identiche) e **Simili** (foto, video e audio simili, nomi simili) sono categorie separate.
