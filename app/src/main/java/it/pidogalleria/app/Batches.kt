@@ -1,5 +1,7 @@
 package it.pidogalleria.app
 
+import androidx.compose.foundation.gestures.scrollBy
+
 /** Uno scaglione: numero fisso (da 1) e i suoi elementi rimasti. */
 internal class Batch<T>(val number: Int, val items: List<T>)
 
