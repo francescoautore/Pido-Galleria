@@ -79,7 +79,8 @@ internal fun FileActionsDialog(
     onShare: () -> Unit,
     onOpen: (() -> Unit)?,
     onDelete: () -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    onRename: (() -> Unit)? = null
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
     AlertDialog(
@@ -90,6 +91,7 @@ internal fun FileActionsDialog(
                 TextButton(onClick = { onDismiss(); ShareHelper.shareToWhatsApp(context, file) }) { Text("Invia su WhatsApp", fontWeight = FontWeight.SemiBold, color = Color(0xFF1E8E4E)) }
                 TextButton(onClick = { onDismiss(); onShare() }) { Text("Condividi (Instagram, Telegram, Facebook…)", fontWeight = FontWeight.SemiBold) }
                 if (onOpen != null) TextButton(onClick = { onDismiss(); onOpen() }) { Text(if (file.kind == "audio") "Ascolta" else "Apri") }
+                if (onRename != null) TextButton(onClick = { onDismiss(); onRename() }) { Text("Rinomina") }
                 TextButton(onClick = { onDismiss(); onDelete() }) { Text("Elimina", color = Color(0xFFC62828)) }
             }
         },

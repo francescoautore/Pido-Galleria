@@ -39,6 +39,11 @@ internal object ChildVoiceStore {
         return map
     }
 
+    /** Dopo una rinomina il risultato segue il file. */
+    suspend fun rename(context: Context, oldUri: String, newUri: String) {
+        update(context) { map -> map.remove(oldUri)?.let { map[newUri] = it } }
+    }
+
     suspend fun update(context: Context, change: (HashMap<String, Result>) -> Unit) {
         mutex.withLock {
             val map = load(context)
@@ -81,7 +86,8 @@ class ChildVoiceWorker(context: Context, params: WorkerParameters) : CoroutineWo
             yamNet = engine
             val known = ChildVoiceStore.load(context)
             val audios = AppDatabase.get(context).mediaDao().getAll()
-                .filter { it.kind == "audio" && known[it.uri]?.signature != ChildVoiceStore.signatureOf(it) }
+                // Gli audio già in "Audio salvati" non si controllano.
+                .filter { it.kind == "audio" && !GalleryHelper.isInAudioAlbum(it) && known[it.uri]?.signature != ChildVoiceStore.signatureOf(it) }
                 // Prima gli audio di WhatsApp, poi gli altri; dal più recente.
                 .sortedWith(compareBy<MediaFile>({ if (GalleryHelper.isWhatsAppAudio(it)) 0 else 1 }, { -it.dateAdded }))
             val total = audios.size

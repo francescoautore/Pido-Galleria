@@ -112,6 +112,10 @@ internal val DeleteRed = Color(0xFFC62828)
 class MainActivity : ComponentActivity() {
     private lateinit var db: AppDatabase
     private var player: MediaPlayer? = null
+    // Audio in ascolto (barra in alto) e audio da rinominare.
+    private var nowPlaying by mutableStateOf<MediaFile?>(null)
+    private var playing by mutableStateOf(false)
+    private var renameTarget by mutableStateOf<MediaFile?>(null)
     private var resumeHandler: (() -> Unit)? = null
     // Memoria liberata, aggiornata in tempo reale durante l'eliminazione.
     private var deleteProgress by mutableStateOf<DeleteProgress?>(null)
@@ -300,7 +304,7 @@ class MainActivity : ComponentActivity() {
                         }
                     },
                     onKeepChange = { file, keep -> lifecycleScope.launch { db.mediaDao().setKeep(file.uri, keep) } },
-                    onPlay = { file -> playAudio(Uri.parse(file.uri)) },
+                    onPlay = { file -> playAudio(file) },
                     onDeleteClick = { selected, scope -> pendingItems = selected; pendingScope = scope; showDeleteConfirm = true },
                     deleteProgress = deleteProgress,
                     freedTotal = freedTotal,
@@ -308,8 +312,26 @@ class MainActivity : ComponentActivity() {
                     sensitiveStatus = sensitiveStatus,
                     onSaveAudio = ::saveAudio,
                     childStatus = childStatus,
-                    junkStatus = junkStatus
+                    junkStatus = junkStatus,
+                    onRename = { renameTarget = it }
                 )
+                // Barra dell'audio in ascolto: tenendola premuta 3 secondi si rinomina l'audio.
+                nowPlaying?.let { file ->
+                    NowPlayingBar(
+                        file = file,
+                        playing = playing,
+                        onTogglePause = ::togglePause,
+                        onStop = ::stopAudio,
+                        onRename = { renameTarget = file }
+                    )
+                }
+                renameTarget?.let { file ->
+                    RenameDialog(
+                        file = file,
+                        onConfirm = { name -> renameTarget = null; renameFile(file, name) },
+                        onDismiss = { renameTarget = null }
+                    )
+                }
             }
             if (showDeleteConfirm) {
                 AlertDialog(
@@ -434,15 +456,62 @@ class MainActivity : ComponentActivity() {
         resumeHandler?.invoke()
     }
 
-    private fun playAudio(uri: Uri) {
+    private fun playAudio(file: MediaFile) {
         try {
             player?.release()
-            player = MediaPlayer.create(this, uri)?.also { current ->
-                current.setOnCompletionListener { it.release(); if (player === it) player = null }
+            player = MediaPlayer.create(this, Uri.parse(file.uri))?.also { current ->
+                current.setOnCompletionListener {
+                    it.release()
+                    if (player === it) {
+                        player = null
+                        playing = false
+                    }
+                }
                 current.start()
             }
-            if (player == null) Toast.makeText(this, "Impossibile riprodurre questo audio", Toast.LENGTH_SHORT).show()
+            if (player == null) {
+                nowPlaying = null
+                playing = false
+                Toast.makeText(this, "Impossibile riprodurre questo audio", Toast.LENGTH_SHORT).show()
+            } else {
+                nowPlaying = file
+                playing = true
+            }
         } catch (_: Exception) { Toast.makeText(this, "Impossibile riprodurre questo audio", Toast.LENGTH_SHORT).show() }
+    }
+
+    private fun togglePause() {
+        val current = player
+        if (current == null) {
+            nowPlaying?.let(::playAudio)
+            return
+        }
+        if (current.isPlaying) {
+            current.pause()
+            playing = false
+        } else {
+            current.start()
+            playing = true
+        }
+    }
+
+    private fun stopAudio() {
+        player?.release()
+        player = null
+        playing = false
+        nowPlaying = null
+    }
+
+    private fun renameFile(file: MediaFile, newName: String) {
+        lifecycleScope.launch {
+            val (destination, error) = withContext(Dispatchers.IO) { GalleryHelper.rename(this@MainActivity, file, newName) }
+            if (destination == null) {
+                Toast.makeText(this@MainActivity, error ?: "Impossibile rinominare", Toast.LENGTH_LONG).show()
+            } else {
+                if (nowPlaying?.uri == file.uri) nowPlaying = file.copy(uri = Uri.fromFile(destination).toString(), displayName = destination.name)
+                Toast.makeText(this@MainActivity, "Rinominato in “${destination.name}”", Toast.LENGTH_SHORT).show()
+            }
+        }
     }
 
     private fun deleteSelectedFiles(files: List<MediaFile>) {
@@ -577,7 +646,8 @@ private fun PidoScreen(
     sensitiveStatus: SensitiveStatus,
     onSaveAudio: (List<MediaFile>) -> Unit,
     childStatus: SensitiveStatus,
-    junkStatus: SensitiveStatus
+    junkStatus: SensitiveStatus,
+    onRename: (MediaFile) -> Unit
 ) {
     val context = LocalContext.current
     var filter by rememberSaveable { mutableStateOf(MediaFilter.ALL) }
@@ -655,7 +725,7 @@ private fun PidoScreen(
     }
     val childFiles = remember(childData, media) {
         val byUri = media.orEmpty().associateBy { it.uri }
-        childData?.filter { it.value.found }?.mapNotNull { (uri, result) -> byUri[uri]?.let { it to result.score } }
+        childData?.filter { it.value.found }?.mapNotNull { (uri, result) -> byUri[uri]?.takeIf { !GalleryHelper.isInAudioAlbum(it) }?.let { it to result.score } }
             ?.sortedByDescending { it.second }
     }
     val childUris = remember(childFiles) { childFiles.orEmpty().mapTo(HashSet()) { it.first.uri } }
@@ -1251,6 +1321,7 @@ private fun PidoScreen(
             onShare = { ShareHelper.share(context, listOf(file)) },
             onOpen = open,
             onDelete = { onDeleteClick(listOf(file), "File “${file.displayName}”") },
+            onRename = { onRename(file) },
             onDismiss = { menuTarget = null }
         )
     }

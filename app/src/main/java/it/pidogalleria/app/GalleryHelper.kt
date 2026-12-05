@@ -193,6 +193,30 @@ object GalleryHelper {
         return destination
     }
 
+    fun isInAudioAlbum(file: MediaFile): Boolean =
+        AUDIO_ALBUM.lowercase(Locale.ROOT) in (Uri.parse(file.uri).path ?: "").lowercase(Locale.ROOT).split('/')
+
+    /**
+     * Rinomina un file nella sua cartella (l'estensione resta quella originale).
+     * Restituisce il nuovo file oppure un messaggio d'errore.
+     */
+    suspend fun rename(context: Context, file: MediaFile, newName: String): Pair<File?, String?> {
+        val source = Uri.parse(file.uri).path?.let(::File) ?: return null to "File non trovato"
+        if (!source.isFile) return null to "File non trovato"
+        val extension = source.name.substringAfterLast('.', "")
+        var clean = newName.trim().replace(Regex("[\\\\/:*?\"<>|\\n\\r\\t]"), "_").trim('.', ' ')
+        if (clean.isEmpty()) return null to "Scrivi un nome"
+        if (extension.isNotEmpty() && !clean.lowercase(Locale.ROOT).endsWith(".${extension.lowercase(Locale.ROOT)}")) clean = "$clean.$extension"
+        if (clean == source.name) return source to null
+        val destination = File(source.parentFile, clean)
+        if (destination.exists()) return null to "Esiste già un file con questo nome"
+        if (!source.renameTo(destination)) return null to "Impossibile rinominare il file"
+        MediaScannerConnection.scanFile(context, arrayOf(destination.absolutePath, source.absolutePath), null, null)
+        recordMoves(context, mapOf(file.uri to destination))
+        runCatching { ChildVoiceStore.rename(context, file.uri, Uri.fromFile(destination).toString()) }
+        return destination to null
+    }
+
     private suspend fun recordMoves(context: Context, moves: Map<String, File>) {
         if (moves.isEmpty()) return
         val renamed = moves.mapValues { (_, destination) -> Uri.fromFile(destination).toString() to destination.name }
