@@ -179,8 +179,8 @@ class SensitiveWorker(context: Context, params: WorkerParameters) : CoroutineWor
             var done = 0
             var found = 0
             images.chunked(CHUNK).forEach { chunk ->
-                if (isStopped) return Result.success()
-                val results = chunk.map { file -> file to analyze(recognizer, file) }
+                if (stopRequested()) return stopped(prefs)
+                val results = chunk.asSequence().takeWhile { !stopRequested() }.map { file -> file to analyze(recognizer, file) }.toList()
                 val sensitive = results.filter { it.second?.category != null }
                 // Le immagini sensibili vanno nell'album "Controllare" (se non ci sono già).
                 val toMove = sensitive.map { it.first }.filterNot { inCheckAlbum(it) }
@@ -237,6 +237,8 @@ class SensitiveWorker(context: Context, params: WorkerParameters) : CoroutineWor
             prefs.edit().putBoolean("sensitive_running", false)
                 .putString("sensitive_status", "In attesa che Google Play Services scarichi il modulo di lettura del testo. Riprovo tra poco.").apply()
             return Result.retry()
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (e: Exception) {
             prefs.edit().putBoolean("sensitive_running", false).putString("sensitive_status", "Analisi interrotta: ${e.message ?: "errore"}").apply()
             return if (runAttemptCount < 3) Result.retry() else Result.failure()
@@ -247,6 +249,15 @@ class SensitiveWorker(context: Context, params: WorkerParameters) : CoroutineWor
 
     override suspend fun getForegroundInfo(): ForegroundInfo =
         Notifications.progressInfo(applicationContext, "Ricerca di immagini sensibili")
+
+    /** "Ferma" premuto (o lavoro annullato): ci si ferma al file in corso. */
+    private fun stopRequested(): Boolean =
+        isStopped || applicationContext.getSharedPreferences("scan", Context.MODE_PRIVATE).getBoolean("analyses_paused", false)
+
+    private fun stopped(prefs: android.content.SharedPreferences): Result {
+        prefs.edit().putBoolean("sensitive_running", false).putString("sensitive_status", "Analisi fermata").apply()
+        return Result.success()
+    }
 
     private class ModuleNotReady : Exception()
 
@@ -302,8 +313,15 @@ class SensitiveWorker(context: Context, params: WorkerParameters) : CoroutineWor
         private const val MAX_SIDE = 2600
         private const val MIN_BYTES = 8_000L
 
-        fun enqueue(context: Context) {
-            context.getSharedPreferences("scan", Context.MODE_PRIVATE).edit().putBoolean("sensitive_running", true).apply()
+        /**
+         * [userRequested]: avviato con un pulsante (annulla "Ferma"). Gli avvii automatici non
+         * partono se l'utente ha premuto "Ferma".
+         */
+        fun enqueue(context: Context, userRequested: Boolean = false) {
+            val prefs = context.getSharedPreferences("scan", Context.MODE_PRIVATE)
+            if (userRequested) prefs.edit().putBoolean("analyses_paused", false).apply()
+            else if (prefs.getBoolean("analyses_paused", false)) return
+            prefs.edit().putBoolean("sensitive_running", true).apply()
             WorkManager.getInstance(context).enqueueUniqueWork(
                 NAME, ExistingWorkPolicy.KEEP,
                 OneTimeWorkRequestBuilder<SensitiveWorker>().setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 1, TimeUnit.MINUTES).build()

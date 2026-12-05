@@ -113,12 +113,12 @@ class JunkWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
             var done = 0
             var found = 0
             todo.chunked(CHUNK).forEach { chunk ->
-                if (isStopped) return Result.success()
-                val results = chunk.map { file ->
+                if (stopRequested()) return stopped(prefs)
+                val results = chunk.asSequence().takeWhile { !stopRequested() }.map { file ->
                     file to runCatching {
                         if (file.kind == "video") analyzeVideo(file, ocr, yamNet!!) else analyzeImage(file, faces, labeler, ocr)
                     }.getOrNull()
-                }
+                }.toList()
                 JunkStore.update(context) { map ->
                     results.forEach { (file, verdict) ->
                         map[file.uri] = JunkStore.Entry(JunkStore.signatureOf(file), verdict?.first.orEmpty(), verdict?.second == true)
@@ -139,6 +139,8 @@ class JunkWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
                 Notifications.show(context, "Immagini e video da buttare", "Trovati $found file tra meme, buongiornissimi, GIF, immagini sfocate o nere e video dei social. Tocca per rivederli.", id = Notifications.JUNK_ID)
             }
             return if (yamNet == null) Result.retry() else Result.success()
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (e: Exception) {
             prefs.edit().putBoolean("junk_running", false).putString("junk_status", "Analisi interrotta: ${e.message ?: "errore"}").apply()
             return if (runAttemptCount < 3) Result.retry() else Result.failure()
@@ -152,6 +154,15 @@ class JunkWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
 
     override suspend fun getForegroundInfo(): ForegroundInfo =
         Notifications.progressInfo(applicationContext, "Ricerca di immagini e video da buttare")
+
+    /** "Ferma" premuto (o lavoro annullato): ci si ferma al file in corso. */
+    private fun stopRequested(): Boolean =
+        isStopped || applicationContext.getSharedPreferences("scan", Context.MODE_PRIVATE).getBoolean("analyses_paused", false)
+
+    private fun stopped(prefs: android.content.SharedPreferences): Result {
+        prefs.edit().putBoolean("junk_running", false).putString("junk_status", "Analisi fermata").apply()
+        return Result.success()
+    }
 
     private fun inFolder(file: MediaFile, folder: String): Boolean =
         folder.lowercase(Locale.ROOT) in (Uri.parse(file.uri).path ?: "").lowercase(Locale.ROOT).split('/')
@@ -240,7 +251,7 @@ class JunkWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
 
         // Musica: almeno un terzo delle finestre del primo minuto.
         val samples = YamNet.decodeMono16k(path, 60)
-        val music = samples != null && yamNet.windows(samples, 62).let { windows ->
+        val music = samples != null && yamNet.windows(samples, 62) { stopRequested() }.let { windows ->
             windows.isNotEmpty() && windows.count { scores -> YamNet.MUSIC_CLASSES.maxOf { scores.getOrElse(it) { 0f } } >= 0.4f } * 3 >= windows.size
         }
 
@@ -345,8 +356,15 @@ class JunkWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
             "bed", "lamp", "cosmetics", "perfume", "bottle", "car", "bicycle", "motorcycle", "product", "gadget", "headphones"
         )
 
-        fun enqueue(context: Context) {
-            context.getSharedPreferences("scan", Context.MODE_PRIVATE).edit().putBoolean("junk_running", true).apply()
+        /**
+         * [userRequested]: avviato con un pulsante (annulla "Ferma"). Gli avvii automatici non
+         * partono se l'utente ha premuto "Ferma".
+         */
+        fun enqueue(context: Context, userRequested: Boolean = false) {
+            val prefs = context.getSharedPreferences("scan", Context.MODE_PRIVATE)
+            if (userRequested) prefs.edit().putBoolean("analyses_paused", false).apply()
+            else if (prefs.getBoolean("analyses_paused", false)) return
+            prefs.edit().putBoolean("junk_running", true).apply()
             WorkManager.getInstance(context).enqueueUniqueWork(
                 NAME, ExistingWorkPolicy.KEEP,
                 OneTimeWorkRequestBuilder<JunkWorker>().setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 5, TimeUnit.MINUTES).build()

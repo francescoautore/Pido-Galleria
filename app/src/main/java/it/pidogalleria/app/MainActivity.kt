@@ -1136,7 +1136,7 @@ private fun PidoScreen(
                             junkViewer = list to list.indexOfFirst { it.uri == file.uri }.coerceAtLeast(0)
                         }
                     },
-                    onAnalyze = { JunkWorker.enqueue(context) },
+                    onAnalyze = { JunkWorker.enqueue(context, userRequested = true) },
                     activeNumber = junkCurrentBatch?.number
                 )
                 filter == MediaFilter.CHILD -> audioSectionItems(
@@ -1153,7 +1153,7 @@ private fun PidoScreen(
                     canSave = { !inAudioAlbum(it) },
                     onSaveChange = { file, value -> audioSaveFlags[file.uri] = value },
                     onPlay = onPlay,
-                    onAnalyze = { ChildVoiceWorker.enqueue(context) },
+                    onAnalyze = { ChildVoiceWorker.enqueue(context, userRequested = true) },
                     isDeleteChecked = { deleteMarks[it.uri] == true },
                     onDeleteChange = { file, value -> deleteMarks[file.uri] = value },
                     onMenu = { file -> menuTarget = file to { onPlay(file) } }
@@ -1172,7 +1172,7 @@ private fun PidoScreen(
                     canSave = { !inAudioAlbum(it) },
                     onSaveChange = { file, value -> audioSaveFlags[file.uri] = value },
                     onPlay = onPlay,
-                    onAnalyze = { ChildVoiceWorker.enqueue(context) },
+                    onAnalyze = { ChildVoiceWorker.enqueue(context, userRequested = true) },
                     isDeleteChecked = { deleteMarks[it.uri] == true },
                     onDeleteChange = { file, value -> deleteMarks[file.uri] = value },
                     onMenu = { file -> menuTarget = file to { onPlay(file) } }
@@ -1182,7 +1182,7 @@ private fun PidoScreen(
                     findings = sensitiveFindings,
                     showPasswords = showPasswords,
                     onTogglePasswords = { showPasswords = !showPasswords },
-                    onAnalyze = { SensitiveWorker.enqueue(context) },
+                    onAnalyze = { SensitiveWorker.enqueue(context, userRequested = true) },
                     onCreateNote = { showNoteWarning = true },
                     onCopy = {
                         val clipboard = context.getSystemService(android.content.ClipboardManager::class.java)

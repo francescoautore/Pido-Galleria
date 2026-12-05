@@ -20,7 +20,7 @@ import java.util.concurrent.TimeUnit
 internal class YamNet private constructor(private val interpreter: InterpreterApi) : Closeable {
 
     /** Punteggi (0–1) delle 521 classi per ogni finestra da circa un secondo. */
-    fun windows(samples: FloatArray, maxWindows: Int): List<FloatArray> {
+    fun windows(samples: FloatArray, maxWindows: Int, shouldStop: () -> Boolean = { false }): List<FloatArray> {
         val input = interpreter.getInputTensor(0)
         val window = input.shape().fold(1) { acc, value -> acc * value }.takeIf { it > 0 } ?: WINDOW
         val output = interpreter.getOutputTensor(0)
@@ -29,7 +29,7 @@ internal class YamNet private constructor(private val interpreter: InterpreterAp
         val inputBuffer = ByteBuffer.allocateDirect(window * 4).order(ByteOrder.nativeOrder())
         val result = ArrayList<FloatArray>()
         var start = 0
-        while (start < samples.size && result.size < maxWindows) {
+        while (start < samples.size && result.size < maxWindows && !shouldStop()) {
             inputBuffer.rewind()
             for (i in 0 until window) inputBuffer.putFloat(if (start + i < samples.size) samples[start + i] else 0f)
             inputBuffer.rewind()

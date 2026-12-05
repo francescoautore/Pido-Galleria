@@ -94,8 +94,8 @@ class ChildVoiceWorker(context: Context, params: WorkerParameters) : CoroutineWo
             var done = 0
             var found = 0
             audios.chunked(CHUNK).forEach { chunk ->
-                if (isStopped) return Result.success()
-                val results = chunk.map { file -> file to listen(engine, file) }
+                if (stopRequested()) return stopped(prefs)
+                val results = chunk.asSequence().takeWhile { !stopRequested() }.map { file -> file to listen(engine, file) }.toList()
                 ChildVoiceStore.update(context) { map ->
                     results.forEach { (file, score) ->
                         map[file.uri] = ChildVoiceStore.Result(ChildVoiceStore.signatureOf(file), score?.first ?: 0f, score?.second == true)
@@ -117,6 +117,8 @@ class ChildVoiceWorker(context: Context, params: WorkerParameters) : CoroutineWo
                 Notifications.show(context, "Audio con voci di bambini", "Trovati $found nuovi audio con voci di bambini ($all in tutto). Tocca per ascoltarli.", id = Notifications.CHILD_ID)
             }
             return Result.success()
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (e: Exception) {
             prefs.edit().putBoolean("child_running", false).putString("child_status", "Ascolto interrotto: ${e.message ?: "errore"}").apply()
             return if (runAttemptCount < 3) Result.retry() else Result.failure()
@@ -128,6 +130,15 @@ class ChildVoiceWorker(context: Context, params: WorkerParameters) : CoroutineWo
     override suspend fun getForegroundInfo(): ForegroundInfo =
         Notifications.progressInfo(applicationContext, "Ricerca di voci di bambini negli audio")
 
+    /** "Ferma" premuto (o lavoro annullato): ci si ferma al file in corso. */
+    private fun stopRequested(): Boolean =
+        isStopped || applicationContext.getSharedPreferences("scan", Context.MODE_PRIVATE).getBoolean("analyses_paused", false)
+
+    private fun stopped(prefs: android.content.SharedPreferences): Result {
+        prefs.edit().putBoolean("child_running", false).putString("child_status", "Ascolto fermato").apply()
+        return Result.success()
+    }
+
     /**
      * Punteggio (0–1) e se ci sono chiaramente voci di bambini. L'audio è diviso in finestre da
      * circa un secondo; servono almeno due finestre sopra soglia (una sola per audio brevissimi).
@@ -135,7 +146,8 @@ class ChildVoiceWorker(context: Context, params: WorkerParameters) : CoroutineWo
     private fun listen(yamNet: YamNet, file: MediaFile): Pair<Float, Boolean>? {
         val path = Uri.parse(file.uri).path ?: return null
         val samples = YamNet.decodeMono16k(path, MAX_SECONDS) ?: return null
-        val windows = yamNet.windows(samples, MAX_WINDOWS)
+        val windows = yamNet.windows(samples, MAX_WINDOWS) { stopRequested() }
+        if (stopRequested()) return null
         var hits = 0
         var best = 0f
         windows.forEach { scores ->
@@ -161,8 +173,15 @@ class ChildVoiceWorker(context: Context, params: WorkerParameters) : CoroutineWo
          */
         private val CHILD_CLASSES = intArrayOf(1, 4, 10, 14, 20, 29, 66)
 
-        fun enqueue(context: Context) {
-            context.getSharedPreferences("scan", Context.MODE_PRIVATE).edit().putBoolean("child_running", true).apply()
+        /**
+         * [userRequested]: avviato con un pulsante (annulla "Ferma"). Gli avvii automatici non
+         * partono se l'utente ha premuto "Ferma".
+         */
+        fun enqueue(context: Context, userRequested: Boolean = false) {
+            val prefs = context.getSharedPreferences("scan", Context.MODE_PRIVATE)
+            if (userRequested) prefs.edit().putBoolean("analyses_paused", false).apply()
+            else if (prefs.getBoolean("analyses_paused", false)) return
+            prefs.edit().putBoolean("child_running", true).apply()
             WorkManager.getInstance(context).enqueueUniqueWork(
                 NAME, ExistingWorkPolicy.KEEP,
                 OneTimeWorkRequestBuilder<ChildVoiceWorker>().setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 1, TimeUnit.MINUTES).build()
